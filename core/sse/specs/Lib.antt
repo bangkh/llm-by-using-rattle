@@ -1,0 +1,27 @@
+-- Specs for core/sse. Draft by Claude: NOT yet checked by AnTT (antt was not built when written).
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, length, true, ℕ, ◌++◌, ◌+◌, ◌-◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌≥◌
+from native.List use get_elem?, get_or
+
+-- Line kinds: 0 blank, 1 comment (":"), 2 "data:", 3 any other field.
+abbrev pub is_data : List ℕ → Bool
+is_data (100 ∷ 97 ∷ 116 ∷ 97 ∷ 58 ∷ _) = true
+is_data _ = false
+
+abbrev pub kind : List ℕ → ℕ
+kind [] = 0
+kind (58 ∷ _) = 1
+kind line = cond (is_data line) 2 3
+
+abbrev pub value_start : List ℕ → ℕ
+value_start (_ ∷ _ ∷ _ ∷ _ ∷ _ ∷ 32 ∷ _) = 6
+value_start (_ ∷ _ ∷ _ ∷ _ ∷ _ ∷ _) = 5
+value_start line = length line
+
+abbrev pub trimmed_len : List ℕ → ℕ
+trimmed_len line = cond (eqb (get_or line (length line - 1) 0) 13) (length line - 1) (length line)
+
+-- Whole-input meaning, the target of the chunk-split invariance contract (not yet stated on Sse::push).
+-- lines splits at 10; events folds lines into dispatched data payloads. To be written with the proof,
+-- together with the MAX_LINE / MAX_EVENT drop rules.

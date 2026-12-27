@@ -1,0 +1,25 @@
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌
+from native.Bool use eqb, leb
+from std.Bool use cond
+
+-- Prices in quarter microdollars per token. Round once per call.
+abbrev pub quote : ℕ → ℕ → ℕ → ℕ
+quote model prompt output =
+  cond (eqb model 1) ((prompt + 6 * output + 3) / 4)
+    (cond (eqb model 2) ((prompt + 8 * output + 3) / 4)
+      (cond (eqb model 3) (3 * prompt + 15 * output) 0))
+
+abbrev pub route : ℕ → ℕ → ℕ → ℕ
+route requested task mask =
+  let model = cond (eqb requested 0) (task + 1) requested in
+  let bit = cond (eqb model 1) 1 (cond (eqb model 2) 2 4) in
+  cond (leb model 3) (cond (eqb ((mask / bit) % 2) 1) model 0) 0
+
+abbrev pub reserve : ℕ → ℕ → ℕ → ℕ
+reserve balance held cost = cond (leb cost (balance - held)) cost 0
+
+abbrev pub settle : ℕ → ℕ → ℕ × ℕ × ℕ
+settle held actual = (held - (held - actual), held - actual, actual - held)
+
+abbrev pub next_size : ℕ → ℕ → ℕ
+next_size size byte = cond (eqb byte 10) 0 (cond (leb 1048576 size) 1048577 (size + 1))

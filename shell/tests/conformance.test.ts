@@ -1,0 +1,265 @@
+// Protocol conformance suite for any core (docs/core-protocol.md).
+// Reference core:  node --test shell/tests/conformance.test.ts
+// Rattle core:     CORE_CMD='["/path/to/core"]' node --test shell/tests/conformance.test.ts
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { CoreDriver, FIXTURES, feed, tempData } from "./core-driver.ts";
+
+const BASIC = readFileSync(resolve(FIXTURES, "sse/basic.sse"));
+const BASIC_TEXT = "안녕하세요, Rattle 🦀\n두 번째 줄";
+const MIDSTREAM_ERROR = readFileSync(resolve(FIXTURES, "sse/midstream-error.sse"));
+
+async function started() {
+  const core = new CoreDriver(tempData());
+  const ready = await core.start();
+  return { core, ready };
+}
+
+// Runs one chat with explicit models up to the http_request messages.
+async function chat(core: CoreDriver, id: string, models: string[], text = "hi", conv: string | null = null) {
+  core.send({ t: "chat", id, conv, models, text });
+  const accepted = await core.next();
+  assert.equal(accepted.t, "accepted");
+  assert.equal(accepted.id, id);
+  const reqs: any[] = [];
+  let route: any = null;
+  while (reqs.length < (models[0] === "auto" ? 1 : models.length)) {
+    const m = await core.next();
+    if (m.t === "route") { route = m; continue; }
+    assert.equal(m.t, "http_request", JSON.stringify(m));
+    reqs.push(m);
+  }
+  return { conv: accepted.conv, reqs, route };
+}
+
+// A query after the messages under test proves nothing else was emitted in between.
+async function assertQuiet(core: CoreDriver) {
+  core.send({ t: "list_models", id: "probe" });
+  const m = await core.next();
+  assert.equal(m.t, "result", `unexpected output before probe: ${JSON.stringify(m)}`);
+  assert.equal(m.id, "probe");
+}
+
+test("hello gets ready with enabled models only", async () => {
+  const { core, ready } = await started();
+  assert.equal(ready.t, "ready");
+  assert.equal(typeof ready.version, "string");
+  assert.deepEqual(ready.models.map((m: any) => m.id), ["a", "b", "tiny"]);
+  await core.close();
+});
+
+test("bad input is answered with errors and the core keeps running", async () => {
+  const { core } = await started();
+  core.raw("not json\n");
+  assert.equal((await core.next()).code, "bad_json");
+  core.send({ t: "no_such_type" });
+  assert.equal((await core.next()).code, "unknown_type");
+  core.send({ x: 1 });
+  assert.equal((await core.next()).code, "bad_message");
+  core.raw(Buffer.from([0xff, 0xfe, 0x0a]));
+  assert.equal((await core.next()).t, "error");
+  core.raw("x".repeat(1024 * 1024 + 10) + "\n");
+  assert.equal((await core.next()).code, "line_too_long");
+  await assertQuiet(core);
+  await core.close();
+});
+
+test("a line split across many writes is read whole", async () => {
+  const { core } = await started();
+  const line = Buffer.from(JSON.stringify({ t: "list_models", id: "split" }) + "\n");
+  for (const b of line) core.raw(Buffer.from([b]));
+  const m = await core.next();
+  assert.equal(m.id, "split");
+  await core.close();
+});
+
+test("http_request is a valid OpenAI-compatible streaming call", async () => {
+  const { core } = await started();
+  const { reqs } = await chat(core, "u1", ["a"], "질문입니다");
+  const r = reqs[0];
+  assert.equal(r.endpoint, "openrouter");
+  assert.equal(r.method, "POST");
+  assert.equal(r.path, "/api/v1/chat/completions");
+  assert.ok(r.headers.every(([k]: string[]) => ["content-type", "accept"].includes(k.toLowerCase())), "only allow-listed headers");
+  const body = JSON.parse(Buffer.from(r.body_b64, "base64").toString("utf8"));
+  assert.equal(body.model, "fake/a");
+  assert.equal(body.stream, true);
+  assert.equal(body.messages.at(-1).role, "user");
+  assert.equal(body.messages.at(-1).content, "질문입니다");
+  await core.close();
+});
+
+for (const size of [1, 2, 3, 5, 7, 64, 100000]) {
+  test(`stream split into ${size}-byte chunks gives the same text and usage`, async () => {
+    const { core } = await started();
+    const { reqs } = await chat(core, "u1", ["a"]);
+    feed(core, reqs[0].req, BASIC, size);
+    const seen = await core.until(m => m.t === "done" || m.t === "error");
+    const done = seen.at(-1);
+    assert.equal(done.t, "done", JSON.stringify(done));
+    assert.equal(done.model, "a");
+    assert.deepEqual(done.usage, { input_tokens: 12, output_tokens: 7 });
+    assert.equal(seen.filter(m => m.t === "delta").map(m => m.text).join(""), BASIC_TEXT);
+    await assertQuiet(core);
+    await core.close();
+  });
+}
+
+test("CRLF line endings parse the same", async () => {
+  const { core } = await started();
+  const { reqs } = await chat(core, "u1", ["a"]);
+  feed(core, reqs[0].req, Buffer.from(BASIC.toString("utf8").replaceAll("\n", "\r\n")), 3);
+  const seen = await core.until(m => m.t === "done" || m.t === "error");
+  assert.equal(seen.filter(m => m.t === "delta").map(m => m.text).join(""), BASIC_TEXT);
+  await core.close();
+});
+
+test("compare mode: interleaved streams stay apart and each model finishes once", async () => {
+  const { core } = await started();
+  const { reqs } = await chat(core, "u1", ["a", "b"]);
+  assert.notEqual(reqs[0].req, reqs[1].req);
+  const [ra, rb] = reqs.map(r => r.req);
+  for (const req of [ra, rb]) core.send({ t: "http_head", req, status: 200, headers: [] });
+  for (let i = 0; i < BASIC.length; i += 9) {
+    for (const req of [ra, rb]) core.send({ t: "http_chunk", req, b64: BASIC.subarray(i, i + 9).toString("base64") });
+  }
+  core.send({ t: "http_end", req: rb });
+  core.send({ t: "http_end", req: ra });
+  core.send({ t: "http_end", req: ra }); // duplicate end must be ignored
+  let dones = 0;
+  const all = await core.until(m => m.t === "done" && ++dones === 2);
+  for (const model of ["a", "b"]) {
+    assert.equal(all.filter(m => m.t === "delta" && m.model === model).map(m => m.text).join(""), BASIC_TEXT);
+    assert.equal(all.filter(m => m.t === "done" && m.model === model).length, 1);
+  }
+  await assertQuiet(core);
+  await core.close();
+});
+
+test("unknown req and late chunks change nothing", async () => {
+  const { core } = await started();
+  core.send({ t: "http_chunk", req: "nope", b64: BASIC.toString("base64") });
+  core.send({ t: "http_end", req: "nope" });
+  await assertQuiet(core);
+  await core.close();
+});
+
+test("cancel aborts every request, reports once per model, ignores late data", async () => {
+  const { core } = await started();
+  const { reqs } = await chat(core, "u1", ["a", "b"]);
+  core.send({ t: "http_head", req: reqs[0].req, status: 200, headers: [] });
+  core.send({ t: "cancel", id: "u1" });
+  const seen = await core.until(m => m.t === "error" && m.model === "b");
+  const aborts = seen.filter(m => m.t === "http_abort").map(m => m.req).sort();
+  assert.deepEqual(aborts, reqs.map(r => r.req).sort());
+  assert.deepEqual(seen.filter(m => m.t === "error").map(m => [m.model, m.code]), [["a", "cancelled"], ["b", "cancelled"]]);
+  feed(core, reqs[0].req, BASIC, 50);
+  core.send({ t: "http_fail", req: reqs[1].req, reason: "aborted" });
+  await assertQuiet(core);
+  await core.close();
+});
+
+test("non-200 status becomes provider_http_<status>", async () => {
+  const { core } = await started();
+  const { reqs } = await chat(core, "u1", ["a"]);
+  feed(core, reqs[0].req, Buffer.from('{"error":{"message":"bad key"}}'), 10, 401);
+  const m = await core.next();
+  assert.equal(m.t, "error");
+  assert.equal(m.code, "provider_http_401");
+  assert.equal(m.model, "a");
+  await core.close();
+});
+
+test("an error event inside the stream ends that model with an error", async () => {
+  const { core } = await started();
+  const { reqs } = await chat(core, "u1", ["a"]);
+  feed(core, reqs[0].req, MIDSTREAM_ERROR, 4);
+  const seen = await core.until(m => m.t === "error" || m.t === "done");
+  assert.equal(seen.at(-1).t, "error");
+  assert.equal(seen.at(-1).code, "provider_error");
+  await assertQuiet(core);
+  await core.close();
+});
+
+test("http_fail becomes provider_unreachable", async () => {
+  const { core } = await started();
+  const { reqs } = await chat(core, "u1", ["a"]);
+  core.send({ t: "http_fail", req: reqs[0].req, reason: "network_error" });
+  const m = await core.next();
+  assert.equal(m.code, "provider_unreachable");
+  await core.close();
+});
+
+test("auto mode routes by category to a tagged model", async () => {
+  const { core } = await started();
+  const coding = await chat(core, "u1", ["auto"], "이 파이썬 함수에서 에러가 나요");
+  assert.equal(coding.route.model, "b");
+  assert.equal(coding.route.category, "coding");
+  const plain = await chat(core, "u2", ["auto"], "안녕");
+  assert.equal(plain.route.model, "a");
+  await core.close();
+});
+
+test("unknown model in compare mode fails only that model", async () => {
+  const { core } = await started();
+  core.send({ t: "chat", id: "u1", conv: null, models: ["a", "zzz"], text: "hi" });
+  const seen = await core.until(m => m.t === "http_request");
+  const err = seen.find(m => m.t === "error");
+  assert.equal(err.code, "unknown_model");
+  assert.equal(err.model, "zzz");
+  await core.close();
+});
+
+test("a message that cannot fit the context window is refused", async () => {
+  const { core } = await started();
+  core.send({ t: "chat", id: "u1", conv: null, models: ["tiny"], text: "가".repeat(200) });
+  const seen = await core.until(m => m.t === "error");
+  assert.equal(seen.at(-1).code, "context_too_long");
+  assert.ok(!seen.some(m => m.t === "http_request"));
+  await core.close();
+});
+
+test("conversations persist across restart; history goes into the next request; delete hides it", async () => {
+  const data = tempData();
+  let core = new CoreDriver(data);
+  await core.start();
+  const first = await chat(core, "u1", ["a"], "첫 질문");
+  feed(core, first.reqs[0].req, BASIC, 16);
+  await core.until(m => m.t === "done");
+  await core.close();
+
+  core = new CoreDriver(data);
+  await core.start();
+  core.send({ t: "list_conversations", id: "q1" });
+  const list = await core.next();
+  assert.deepEqual(list.data.conversations.map((c: any) => c.conv), [first.conv]);
+  core.send({ t: "get_conversation", id: "q2", conv: first.conv });
+  const got = await core.next();
+  assert.deepEqual(got.data.messages.map((m: any) => [m.role, m.text]), [["user", "첫 질문"], ["assistant", BASIC_TEXT]]);
+
+  const second = await chat(core, "u2", ["a"], "두 번째", first.conv);
+  assert.equal(second.conv, first.conv);
+  const body = JSON.parse(Buffer.from(second.reqs[0].body_b64, "base64").toString("utf8"));
+  assert.deepEqual(body.messages.slice(-3).map((m: any) => m.content), ["첫 질문", BASIC_TEXT, "두 번째"]);
+  core.send({ t: "cancel", id: "u2" });
+  await core.until(m => m.t === "error");
+
+  core.send({ t: "delete_conversation", id: "q3", conv: first.conv });
+  assert.equal((await core.next()).t, "result");
+  core.send({ t: "list_conversations", id: "q4" });
+  assert.deepEqual((await core.next()).data.conversations, []);
+  core.send({ t: "get_conversation", id: "q5", conv: first.conv });
+  assert.equal((await core.next()).code, "not_found");
+  await core.close();
+});
+
+test("unknown conversation is refused", async () => {
+  const { core } = await started();
+  core.send({ t: "chat", id: "u1", conv: "c999", models: ["a"], text: "hi" });
+  const m = await core.next();
+  assert.equal(m.code, "not_found");
+  assert.equal(m.id, "u1");
+  await core.close();
+});

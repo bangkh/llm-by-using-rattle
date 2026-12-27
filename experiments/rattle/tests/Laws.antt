@@ -1,0 +1,43 @@
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌≤◌
+from Policy use quote, reserve, route, settle, next_size
+from native.Bool use eqb
+from std.Bool use cond
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use refl, ◌≡◌
+
+pub within_balance : (balance held cost : ℕ) → reserve balance held cost ≤ balance - held
+within_balance balance held cost = grind
+
+pub conservation : (held actual : ℕ) →
+    ((settle held actual).0 + (settle held actual).1 ≡ held) ×
+    ((settle held actual).0 + (settle held actual).2 ≡ actual)
+conservation held actual = (omega, omega)
+
+pub round_up : quote 1 1 1 ≡ 2
+round_up = refl
+
+pub denied : route 3 0 3 ≡ 0
+denied = refl
+
+pub bounded : (size byte : ℕ) → next_size size byte ≤ 1048577
+bounded size byte = grind
+
+pub recover : (size : ℕ) → next_size size 10 ≡ 0
+recover size = refl
+
+-- The current size and the completed lengths in reverse order. 1048577
+-- represents one discarded line. This theorem does not cover JSON decoding.
+abbrev pub State : Type 0
+State = ℕ × List ℕ
+
+abbrev pub step : State → ℕ → State
+step s b = (next_size s.0 b, cond (eqb b 10) (s.0 ∷ s.1) s.1)
+
+abbrev pub consume : State → List ℕ → State
+consume s [] = s
+consume s (b ∷ rest) = consume (step s b) rest
+
+pub split : (s : State) (xs ys : List ℕ) →
+    consume s (xs ++ ys) ≡ consume (consume s xs) ys
+split s [] ys = refl
+split s (b ∷ rest) ys = split (step s b) rest ys

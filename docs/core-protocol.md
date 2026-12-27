@@ -1,0 +1,173 @@
+# Rattle 코어 ↔ 서비스 셸 인터페이스 명세 (v0.2)
+
+작성: Claude (총괄/서비스 개발)
+상태: v0.2. 참조 구현(`shell/reference-core/main.ts`)과 적합성 테스트(`shell/tests/conformance.test.ts`)가 이 문서와 일치한다. 문서와 테스트가 다르면 둘 중 틀린 쪽을 고치고 7장에 기록한다.
+
+## 1. 목적
+
+Rattle 코어가 프로토콜 처리와 결정 로직을 맡고, 셸은 운영체제가 해야 하는 일만 하게 하는 경계를 정한다.
+
+## 2. 설계 방향: 함수형 코어, 명령형 셸
+
+코어는 네트워크를 직접 다루지 않는다. 외부 요청이 필요하면 "이 HTTP 요청을 보내 달라"는 효과(effect) 메시지를 셸에 내보낸다. 셸은 요청을 보내고, 받은 원시 바이트를 그대로 코어에 돌려준다. HTTP 응답 본문 해석(SSE, JSON)은 코어가 한다.
+
+이렇게 하면:
+
+- 코어에 필요한 Rattle 기능은 stdin/stdout과 파일 I/O뿐이다. TCP와 TLS 지원 여부에 의존하지 않는다.
+- stunnel이 필요 없다. TLS는 셸(Node)이 처리한다.
+- API 키는 셸만 가진다. 코어는 비밀값을 보지 않는다.
+- 코어는 한 스레드에서 stdin을 순서대로 읽는 이벤트 루프가 된다. 여러 요청이 동시에 진행돼도 요청 ID로 구분하므로 스레드가 필요 없다. 증명 대상이 단순해진다.
+- 파싱 코드(SSE, JSON, base64)는 전부 코어에 남는다. 증명 범위는 줄지 않는다.
+
+셸이 하는 일: 브라우저용 HTTP 서버와 SSE 전달, 공급자 HTTPS 요청, 코어 프로세스 실행·재시작, 비밀값 보관.
+코어가 하는 일: 대화 상태, 저장(로그 파일), 모델 선택, 컨텍스트 자르기, 공급자 요청 본문 생성, 응답 스트림 해석, 사용량 집계.
+
+TCP 직접 방식(코어가 HTTP 서버)은 Rattle 소켓 스파이크가 성공하면 Phase 5 이후 실험으로 남긴다.
+
+## 3. 전송
+
+- 셸이 코어 바이너리를 자식 프로세스로 띄운다. 코어 stdin = 셸→코어, 코어 stdout = 코어→셸. stderr는 로그.
+- 실행 인자: `<core> --data <폴더> --models <models.json>`. 환경변수는 비워서 띄운다. 코어는 `--data` 폴더 안에만 쓴다.
+- stdin이 닫히면(EOF) 코어는 종료한다.
+- 형식: JSON Lines. UTF-8, 한 줄에 JSON 객체 하나, `\n`으로 끝난다.
+- 한 줄 최대 1 MiB. 넘으면 수신 측이 해당 줄을 버리고 `error`(code `line_too_long`)를 보낸다.
+- 모든 메시지에 `t`(종류) 필드가 있다. 모르는 `t`는 `error`(code `unknown_type`)로 답하고 계속 동작한다.
+- 코어는 잘못된 입력 때문에 종료하면 안 된다. 이것이 증명 목표 1번(파서 패닉 없음)과 직결된다.
+- 바이트 데이터는 base64로 싣는다. UTF-8 문자가 청크 경계에서 잘릴 수 있으므로 텍스트로 싣지 않는다.
+- base64로 싣는 원시 청크는 최대 512 KiB다. base64는 3바이트를 4문자로 늘리므로, 이 값이면 한 줄 1 MiB 안에 JSON 바깥 필드가 들어갈 자리가 남는다. 큰 응답 조각은 셸이 나눠 보낸다.
+- 코어의 stdin 읽기: 4 KiB씩 바이트로 읽는다. 줄바꿈 전까지 최대 1 MiB만 보관하고, 넘으면 다음 `\n`까지 버리는 상태로 들어간다. `experiments/rattle/src/policy.rt`의 `next_size`가 이 상태 기계다. 제한 없는 줄 읽기는 쓰지 않는다.
+- 코어의 stdout 쓰기: 출력은 한 곳에서만 한다. 메시지 한 줄을 끝까지 쓰고 flush한다.
+- JSON 중첩 깊이는 최대 32다. 한 요청에서 쌓이는 이벤트 버퍼 크기에도 상한을 둔다(값은 구현할 때 정한다).
+- 셸 쪽 대기열에도 상한과 타임아웃을 둔다. 코어가 응답하지 않으면 셸이 코어를 재시작한다.
+
+## 4. 메시지
+
+ID 규칙: `id`는 셸이 정하는 사용자 요청 ID, `req`는 코어가 정하는 HTTP 요청 ID. 둘 다 문자열. `req` 하나는 `(id, model)` 한 쌍에 대응한다. 비교 모드에서는 사용자 요청 하나에 `req`가 여러 개 생긴다.
+
+상태 규칙:
+
+- `req` 하나의 종료 이벤트(`http_end`, `http_fail`, 취소)는 먼저 들어온 하나만 처리한다. 나중에 들어온 것은 무시한다.
+- 모르는 `id`나 `req`, 그리고 취소된 뒤 늦게 들어온 `http_chunk`는 상태를 바꾸지 않는다.
+- `done`과 `error`는 `(id, model)`마다 합쳐서 최대 한 번 나간다.
+- 코어가 재시작되면 진행 중이던 요청을 다시 보내지 않는다. 셸이 해당 요청에 오류를 보낸다.
+
+### 셸 → 코어
+
+| t | 필드 | 의미 |
+|---|---|---|
+| `hello` | `version` | 시작 직후 1회. 코어는 `ready`로 답한다 |
+| `chat` | `id`, `conv`(`null`이면 새 대화), `models`(배열. `["auto"]` 또는 모델 ID 1~3개), `text` | 사용자 메시지. 모델이 2개 이상이면 비교 모드 |
+| `cancel` | `id` | 진행 중인 요청 취소. 끝나지 않은 `req`마다 `http_abort`를 내고, 모델마다 `error`(code `cancelled`)를 낸다. 그때까지 받은 답은 `partial: true`로 저장한다 |
+| `list_models` | `id` | 모델 목록 요청 |
+| `list_conversations` | `id` | 대화 목록 요청 |
+| `get_conversation` | `id`, `conv` | 대화 내용 요청 |
+| `delete_conversation` | `id`, `conv` | 대화 삭제. 로그에 삭제 레코드를 추가해 목록에서 숨긴다. 본문은 로그에 남으므로 실제로 지우려면 로그 재작성(compaction)이 필요하다 |
+| `http_head` | `req`, `status`, `headers`(`[[이름, 값], ...]`) | 공급자 응답 상태와 헤더 |
+| `http_chunk` | `req`, `b64` | 응답 본문 조각(받은 그대로) |
+| `http_end` | `req` | 응답 끝 |
+| `http_fail` | `req`, `reason` | 연결 실패, 타임아웃 등 |
+
+### 코어 → 셸
+
+| t | 필드 | 의미 |
+|---|---|---|
+| `ready` | `version`, `models`(`[{id, label, tags}]`, 활성 모델만) | 시작 완료 |
+| `accepted` | `id`, `conv` | `chat`을 받아들였다. 새 대화면 여기서 대화 ID를 알려 준다. `chat`에 대한 첫 응답이다 |
+| `http_request` | `req`, `endpoint`(`openrouter` 또는 `ollama`), `method`, `path`, `headers`, `body_b64` | 셸에 HTTP 요청 위임. 셸은 `endpoint`, `method`, `path`, 헤더 이름을 허용 목록으로 검사한다. 목적지를 확정한 뒤에만 인증 헤더를 붙이고, 리디렉션은 따르지 않는다 |
+| `http_abort` | `req` | 진행 중인 HTTP 요청 중단(취소 시) |
+| `route` | `id`, `model`, `category`(`chat`/`writing`/`coding`/`analysis`) | 자동 모드에서 고른 모델. `accepted` 다음, `http_request` 전에 나온다 |
+| `delta` | `id`, `model`, `text` | 응답 텍스트 조각(UTF-8 경계가 맞춰진 상태) |
+| `done` | `id`, `model`, `usage`(`input_tokens`, `output_tokens`) | 모델 하나의 응답 완료 |
+| `result` | `id`, `data` | 목록·조회 요청의 결과. 형식은 아래 표 |
+| `error` | `id`(없을 수 있음), `model`(없을 수 있음), `code`, `message` | 오류. 코어는 계속 동작한다. `model`이 있으면 그 모델만 끝난 것이고, 없으면 `id` 요청 전체가 끝난 것이다 |
+
+### result 형식
+
+| 요청 | data |
+|---|---|
+| `list_models` | `{models: [{id, label, tags}]}` |
+| `list_conversations` | `{conversations: [{conv, title}]}`, 최근에 바뀐 순 |
+| `get_conversation` | `{conv, title, messages: [{role, text, model?, primary?, partial?}]}` |
+| `delete_conversation` | `{deleted: conv}` |
+
+대화 ID는 `c1`, `c2`처럼 `c` + 숫자다. 로그를 다시 읽어 가장 큰 번호 다음부터 쓴다. 제목은 첫 메시지 앞 40자다.
+
+### 대화 기록과 컨텍스트
+
+- 다음 요청에 넣는 기록은 사용자 메시지와 `primary` 답변이다. 비교 모드에서는 `models`의 첫 번째 모델 답변이 `primary`다.
+- 컨텍스트 계산: 토큰 추정 = UTF-8 바이트 수 / 3 올림. 출력 예약은 2048. 시스템 프롬프트 + 최신 메시지 + 출력 예약이 `context_window`를 넘으면 `context_too_long`. 남는 공간에 최근 기록부터 거꾸로 넣고, 안 들어가는 기록에서 멈춘다.
+
+### 공급자 응답 해석
+
+- 상태 200: 본문을 SSE로 해석한다. 줄 끝은 `\n` 또는 `\r\n`. `:`로 시작하는 줄은 주석. 빈 줄에서 이벤트를 내보낸다. `data: [DONE]`은 무시한다.
+- 이벤트 JSON의 `choices[0].delta.content`를 `delta`로, `usage.prompt_tokens`/`completion_tokens`를 `done`의 `usage`로 쓴다. 사용량이 없으면 0이다.
+- 이벤트에 `error`가 있으면 그 모델은 `provider_error`로 끝난다.
+- 상태가 200이 아니면 본문 앞 64 KiB만 모아 두었다가 `http_end`에서 `provider_http_<상태>`로 끝낸다.
+- `http_fail`은 `provider_unreachable`이다.
+
+### 오류 코드
+
+| code | 뜻 | 범위 |
+|---|---|---|
+| `bad_json` | 줄이 JSON이 아님(잘못된 UTF-8 포함) | 줄 |
+| `bad_message` | `t`가 없거나 필수 필드가 없음 | 줄 |
+| `unknown_type` | 모르는 `t` | 줄 |
+| `line_too_long` | 1 MiB 초과 | 줄 |
+| `duplicate_id` | 진행 중인 `id`를 다시 씀 | 요청 |
+| `not_found` | 없거나 삭제된 대화 | 요청 |
+| `no_model` | 자동 모드에서 고를 모델이 없음 | 요청 |
+| `unknown_model` | 없는 모델 ID (`model` 필드에 그 ID) | 모델 |
+| `context_too_long` | 컨텍스트에 안 들어감 | 모델 |
+| `cancelled` | 취소됨 | 모델 |
+| `provider_http_<n>` | 공급자가 200이 아닌 상태를 돌려줌 | 모델 |
+| `provider_error` | 스트림 안의 오류 이벤트 | 모델 |
+| `provider_unreachable` | 셸이 요청을 보내지 못함 (`http_fail`) | 모델 |
+
+셸이 만드는 코드: `core_unavailable`, `core_timeout`, `core_restarted`.
+
+### 흐름 예시 (단일 모델)
+
+```
+셸→코어 {"t":"chat","id":"u1","conv":null,"models":["auto"],"text":"파이썬 정렬 코드"}
+코어→셸 {"t":"accepted","id":"u1","conv":"c1"}
+코어→셸 {"t":"route","id":"u1","model":"m-coder","category":"coding"}
+코어→셸 {"t":"http_request","req":"r1","endpoint":"openrouter","method":"POST","path":"/api/v1/chat/completions","headers":[["content-type","application/json"]],"body_b64":"..."}
+셸→코어 {"t":"http_head","req":"r1","status":200,"headers":[["content-type","text/event-stream"]]}
+셸→코어 {"t":"http_chunk","req":"r1","b64":"ZGF0YTog..."}
+코어→셸 {"t":"delta","id":"u1","model":"m-coder","text":"다음은"}
+...
+셸→코어 {"t":"http_end","req":"r1"}
+코어→셸 {"t":"done","id":"u1","model":"m-coder","usage":{"input_tokens":42,"output_tokens":310}}
+```
+
+비교 모드는 모델마다 `http_request`가 하나씩 나가고, `delta`가 `model` 필드로 구분돼 섞여 나온다.
+
+## 5. 셸 (Claude 담당, `shell/src/`)
+
+- Node.js(TypeScript), 의존성 최소. HTTP 서버와 `fetch`는 Node 내장을 쓴다. 프레임워크 없음.
+- 브라우저 API: `POST /api/chat`(SSE로 `accepted`/`route`/`delta`/`done`/`error` 전달), `GET /api/models`, `GET /api/conversations`, `GET/DELETE /api/conversations/:id`. 셸은 코어 메시지를 거의 그대로 전달한다.
+- `127.0.0.1`에만 바인딩. `Host` 헤더가 `127.0.0.1:<포트>`나 `localhost:<포트>`가 아니면 421로 거절한다(DNS 리바인딩 방지). 다른 출처의 `Origin`이 붙은 POST/DELETE는 403, JSON이 아닌 POST는 415.
+- 비밀값: `secrets/openrouter.key`(Git 제외)를 셸이 읽는다.
+- 코어 프로세스가 죽으면 셸이 재시작하고, 진행 중이던 요청에는 오류를 보낸다. 재시작 횟수는 기록한다(코어 패닉 빈도 = 연구 지표).
+- 셸은 Windows와 Linux 모두에서 돈다. Rattle 코어는 Linux 바이너리라 Rattle 코어를 쓸 때는 셸도 WSL2 안에서 실행한다.
+- 브라우저 연결이 끊기면 셸이 `cancel`을 보낸다.
+
+## 6. 증명과의 관계
+
+이 명세에서 새로 생기는 증명 대상:
+
+- JSON Lines 줄 분리: 임의 바이트열을 어떻게 나눠 읽어도 같은 줄 목록이 나온다.
+- base64 디코더: 패닉 없음, `decode(encode(x)) = x`.
+- 요청 상태 기계: 모르는 `req`/`id`에 대한 메시지는 상태를 바꾸지 않는다. `done`은 요청마다 최대 한 번 나간다.
+
+## 적합성 테스트
+
+- `shell/tests/conformance.test.ts`가 이 명세를 실행 가능한 형태로 옮긴 것이다. 코어를 파이프로 직접 구동한다.
+- Rattle 코어 검사: `CORE_CMD='["/path/to/core"]' node --test shell/tests/conformance.test.ts`. 드라이버가 `--data`, `--models`를 덧붙인다.
+- 응답 녹화본은 `fixtures/sse/`에 있다. 같은 본문을 1, 2, 3, 5, 7, 64바이트 등으로 나눠 넣어도 결과가 같아야 한다.
+
+## 7. 검토 기록
+
+- v0.1 → v0.2 (Claude): `accepted` 메시지 추가(새 대화 ID 전달). `error`에 `model` 필드 추가와 범위 규칙. 취소 시 모델별 `cancelled`. `result` 형식, 대화 ID, 컨텍스트 계산, SSE 해석 규칙, 오류 코드 표, 실행 인자를 확정했다. 참조 코어와 적합성 테스트 23개를 추가했다. **Codex 검토 필요.**
+- v0 → v0.1: Codex 검토([spikes.md](./spikes.md)의 "코어 프로토콜 v0 검토")를 반영했다. 반영한 항목은 4 KiB 읽기와 1 MiB 버림 상태, base64 청크 512 KiB 상한, 중첩 깊이 상한, `(id, model)`별 종료 처리, 재시작 시 요청을 다시 보내지 않는 규칙, 삭제의 한계, 셸의 허용 목록과 리디렉션 차단이다.
+- Codex 의견: 증명이 가장 어려운 부분은 중첩 JSON, 청크 경계에서 잘린 UTF-8과 SSE 줄, 취소와 종료의 경합이다. 증명 순서는 길이 상한과 복구 → 임의 분할 불변성 → 종료 중복 방지로 간다.

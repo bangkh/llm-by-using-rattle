@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Rattle LLM</title>
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <aside>
+    <button id="new-chat" type="button">새 대화</button>
+    <nav aria-label="대화 목록"><ul id="conversations"></ul></nav>
+    <p id="status" role="status"></p>
+  </aside>
+  <main>
+    <section id="messages" aria-live="polite"></section>
+    <form id="composer">
+      <fieldset id="model-picker">
+        <legend>모델</legend>
+        <label><input type="radio" name="mode" value="auto" checked> 자동</label>
+        <label><input type="radio" name="mode" value="pick"> 직접 선택 (최대 3개, 2개 이상이면 비교)</label>
+        <div id="model-list"></div>
+      </fieldset>
+      <label for="input" class="visually-hidden">메시지</label>
+      <textarea id="input" rows="3" placeholder="메시지를 입력하세요. Enter로 보내기, Shift+Enter로 줄바꿈" required></textarea>
+      <div class="actions">
+        <button id="stop" type="button" hidden>중지</button>
+        <button id="send" type="submit">보내기</button>
+      </div>
+    </form>
+  </main>
+</body>
+</html>

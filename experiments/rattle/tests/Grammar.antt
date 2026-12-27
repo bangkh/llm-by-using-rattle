@@ -1,0 +1,17 @@
+from Rattle.base.specs.Text use Text
+from Rattle.syntax.specs.Ast use Ast, Sort
+from Rattle.syntax.specs.Grammar use body, file
+from std.Bool use Bool, true, false, ◌&&◌
+from std.Option use none, some
+
+-- File parsing leaves function bodies as text. Parse those separately.
+abbrev valid : {s : Sort} → Ast s → Bool
+valid (Ast.function_item _ _ _ _ _ _ _ (some input)) =
+  elim (body input) [ some _ ↦ true | none ↦ false ]
+valid (Ast.declared _ _ _ item) = valid item
+valid (Ast.cons first rest) = valid first && valid rest
+valid Ast.malformed = false
+valid _ = true
+
+abbrev parses : Text → Bool
+parses bytes = elim (file bytes) [ some items ↦ valid items | none ↦ false ]

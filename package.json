@@ -1,0 +1,12 @@
+{
+  "name": "llm-by-using-rattle",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=24" },
+  "scripts": {
+    "start": "node shell/src/main.ts",
+    "fake-provider": "node shell/dev/fake-provider.ts",
+    "test": "node --test \"shell/tests/*.test.ts\"",
+    "test:conformance": "node --test shell/tests/conformance.test.ts"
+  }
+}

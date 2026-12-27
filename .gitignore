@@ -1,0 +1,5 @@
+secrets/
+data/*.jsonl
+data/log.bin
+reports/
+node_modules/

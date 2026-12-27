@@ -1,0 +1,14 @@
+data: {"id":"g1","choices":[{"index":0,"delta":{"role":"assistant","content":""}}]}
+
+data: {"id":"g1","choices":[{"index":0,"delta":{"content":"안녕하세요"}}]}
+
+: keep-alive
+
+data: {"id":"g1","choices":[{"index":0,"delta":{"content":", Rattle 🦀"}}]}
+
+data: {"id":"g1","choices":[{"index":0,"delta":{"content":"\n두 번째 줄"}}]}
+
+data: {"id":"g1","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":12,"completion_tokens":7,"total_tokens":19}}
+
+data: [DONE]
+

@@ -1,0 +1,81 @@
+// 0 means no permitted model. The server supplies the permission mask.
+#[total]
+pub fn route(requested: u8, task: u8, mask: u8) -> u8
+    ensures { result ≡ specs.route requested task mask }
+{
+    let model = if requested != 0 {
+        requested
+    } else if task < 3 {
+        task + 1
+    } else {
+        return 0;
+    };
+    if model > 3 {
+        return 0;
+    }
+    let bit = if model == 1 { 1 } else if model == 2 { 2 } else { 4 };
+    if (mask / bit) % 2 == 1 { model } else { 0 }
+}
+
+// Frozen experiment rates. Never infer the vendor's final invoice from this quote.
+#[total]
+pub fn quote(model: u8, prompt: u32, output: u32) -> u64
+    ensures { result ≡ specs.quote model prompt output }
+{
+    let p = prompt as u64;
+    let o = output as u64;
+    if model == 1 {
+        (p + 6 * o + 3) / 4
+    } else if model == 2 {
+        (p + 8 * o + 3) / 4
+    } else if model == 3 {
+        3 * p + 15 * o
+    } else {
+        0
+    }
+}
+
+#[total]
+pub fn reserve(balance: u64, held: u64, cost: u64) -> u64
+    ensures { result ≡ specs.reserve balance held cost }
+    ensures limit { result ≤ balance - held }
+{
+    if held > balance { return 0; }
+    if cost <= balance - held { cost } else { 0 }
+}
+
+// (user debit, released hold, uncovered cost)
+#[total]
+pub fn settle(held: u64, actual: u64) -> (u64, u64, u64)
+    ensures { result ≡ specs.settle held actual }
+    ensures hold { result.0 + result.1 ≡ held }
+    ensures invoice { result.0 + result.2 ≡ actual }
+{
+    if actual <= held {
+        (actual, held - actual, 0)
+    } else {
+        (held, 0, actual - held)
+    }
+}
+
+// 1 MiB plus one is the discard state. Only a newline leaves that state.
+#[total]
+pub fn next_size(size: u32, byte: u8) -> u32
+    ensures { result ≡ specs.next_size size byte }
+    ensures bound { result ≤ 1048577 }
+{
+    if byte == 10 { 0 } else if size >= 1048576 { 1048577 } else { size + 1 }
+}
+
+// A zero remainder is valid. Never truncate mandatory messages silently.
+#[total]
+pub fn room(window: u32, system: u32, latest: u32, output: u32) -> Option<u32>
+    ensures { result ≡ None ↔ window < system + latest + output }
+    ensures fit { (n : ℕ) → result ≡ Some n → n + system + latest + output ≡ window }
+{
+    if system > window { return None; }
+    let left = window - system;
+    if latest > left { return None; }
+    let history = left - latest;
+    if output > history { None } else { Some(history - output) }
+}

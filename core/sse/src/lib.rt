@@ -1,0 +1,144 @@
+#![targets("x86_64-linux")]
+
+// Incremental Server-Sent Events parser for provider streams (docs/core-protocol.md "공급자 응답 해석").
+// Lines end at "\n"; one trailing "\r" is dropped. ":" starts a comment. "data:" (one optional space)
+// adds a data line. A blank line dispatches the event: its data lines joined by "\n".
+// A lone "\r" is not a line end, matching the reference core.
+//
+// Status: written by Claude, NOT yet checked by the Rattle compiler (no verification machine yet).
+// Only the local path ran: rustc on a copy without contract lines, plus fuzzing (core/sse/check.sh).
+// Planned contract for Sse::push, not stated yet: feeding any split of a byte string emits the same
+// events as specs.events of the whole string (chunk-split invariance, docs/design.md §5 rank 3).
+
+pub const MAX_LINE: usize = 65536;
+pub const MAX_EVENT: usize = 1048576;
+
+// 0 blank, 1 comment, 2 data, 3 other field (ignored).
+#[total]
+pub fn kind(line: &[u8]) -> u8
+    ensures { result ≡ specs.kind line.now }
+{
+    if line.len() == 0 {
+        0
+    } else if line[0] == 58 {
+        1
+    } else if line.len() >= 5 && line[0] == 100 && line[1] == 97 && line[2] == 116 && line[3] == 97 && line[4] == 58 {
+        2
+    } else {
+        3
+    }
+}
+
+// Where a data line's value starts: after "data:" and at most one space.
+#[total]
+pub fn value_start(line: &[u8]) -> usize
+    ensures { result ≡ specs.value_start line.now }
+    ensures bound { result ≤ length line.now }
+{
+    if line.len() >= 6 && line[5] == 32 {
+        6
+    } else if line.len() >= 5 {
+        5
+    } else {
+        line.len()
+    }
+}
+
+// Length of a line without its one trailing "\r".
+#[total]
+pub fn trimmed_len(line: &[u8]) -> usize
+    ensures bound { result ≤ length line.now }
+    ensures { result ≡ specs.trimmed_len line.now }
+{
+    let n = line.len();
+    if n > 0 && line[n - 1] == 13 { n - 1 } else { n }
+}
+
+#[derive(Drop)]
+pub struct Sse {
+    line: Vec<u8>,
+    data: Vec<u8>,
+    has_data: bool,
+    // Set when the current line passed MAX_LINE; cleared at the next "\n".
+    long_line: bool,
+    // Set when the current event passed MAX_EVENT; the event is dropped at dispatch.
+    long_event: bool,
+}
+
+impl Sse {
+    pub fn new() -> Sse {
+        Sse { line: Vec::new(), data: Vec::new(), has_data: false, long_line: false, long_event: false }
+    }
+
+    // Appends finished events to out. Returns how many events were dropped for size.
+    pub fn push(&mut self, chunk: &[u8], out: &mut Vec<Vec<u8>>) -> usize {
+        let mut dropped = 0;
+        for &b in chunk {
+            if b == 10 {
+                if self.long_line {
+                    self.long_line = false;
+                    self.long_event = true;
+                } else {
+                    dropped += self.end_line(out);
+                }
+                self.line.clear();
+            } else if !self.long_line {
+                if self.line.len() < MAX_LINE {
+                    self.line.push(b);
+                } else {
+                    self.long_line = true;
+                    self.line.clear();
+                }
+            }
+        }
+        dropped
+    }
+
+    // End of stream: an unterminated last line counts as a line, then the pending event is dispatched.
+    pub fn finish(&mut self, out: &mut Vec<Vec<u8>>) -> usize {
+        let mut dropped = self.push(&[10], out);
+        dropped += self.push(&[10], out);
+        dropped
+    }
+
+    fn end_line(&mut self, out: &mut Vec<Vec<u8>>) -> usize {
+        let n = trimmed_len(&self.line);
+        let k = kind(&self.line[..n]);
+        if k == 0 {
+            return self.dispatch(out);
+        }
+        if k == 2 {
+            let start = value_start(&self.line[..n]);
+            let extra = n - start + if self.has_data { 1 } else { 0 };
+            if self.data.len() + extra > MAX_EVENT {
+                self.long_event = true;
+            } else if !self.long_event {
+                if self.has_data {
+                    self.data.push(10);
+                }
+                let mut i = start;
+                while i < n {
+                    self.data.push(self.line[i]);
+                    i += 1;
+                }
+                self.has_data = true;
+            }
+        }
+        0
+    }
+
+    fn dispatch(&mut self, out: &mut Vec<Vec<u8>>) -> usize {
+        let dropped = if self.long_event { 1 } else { 0 };
+        if self.has_data && !self.long_event {
+            let mut event = Vec::new();
+            for &b in self.data.iter() {
+                event.push(b);
+            }
+            out.push(event);
+        }
+        self.data.clear();
+        self.has_data = false;
+        self.long_event = false;
+        dropped
+    }
+}
