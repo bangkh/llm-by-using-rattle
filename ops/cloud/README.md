@@ -2,7 +2,38 @@
 
 Rattle 컴파일러를 빌드하고 증명을 돌리는 용도로만 쓰는 시간제 VM이다. 설계 배경은 [design.md](../../docs/design.md) 5장 "검증 환경"에 있다.
 
-`bootstrap.sh`는 Codex가 작성한다. 이 문서는 VM을 만들고, 쓰고, 지우는 순서만 다룬다.
+`bootstrap.sh`는 Codex가, `vm-run.sh`는 Claude가 작성했다. 이 문서는 VM을 만들고, 쓰고, 지우는 순서만 다룬다.
+
+## 지금 쓰는 VM (Oracle Cloud, 2026-12-28)
+
+| 항목 | 값 |
+|---|---|
+| 리전 | ap-singapore-1 |
+| 인스턴스 | `rattle-vm`, VM.Standard.E5.Flex, OCPU 4(vCPU 8), 메모리 48 GB, On-demand |
+| 이미지 | Canonical Ubuntu 24.04 (x86_64) |
+| 네트워크 | `rattle-vcn`의 public subnet, 공인 IPv4 (22번 포트만 열림) |
+| 디스크 | 부트 볼륨 100 GB, 블록 볼륨 없음 |
+| 비용 | 켜져 있을 때 약 $0.30/시간, 멈춰 있을 때 디스크만 약 $5.87/월. 체험 크레딧으로 낸다 |
+
+비용을 줄이는 규칙(사용자 지정: 오래 걸려도 최소 비용):
+
+- 켜 둔 시간만 돈이 나간다. 할 일이 끝나면 VM이 스스로 꺼지게 `vm-run.sh`로 돌린다. OS에서 끄면 Oracle 인스턴스는 Stopped가 되고 연산 요금이 멈춘다.
+- 부트스트랩이 끝난 뒤 증명 작업만 할 때는 콘솔에서 Stop → Edit → Shape를 OCPU 2 / 메모리 16 GB로 줄인다.
+- 다 끝나면 `~/rattle-artifacts.tar.zst`를 D 드라이브로 내려받고 Terminate한다(부트 볼륨도 삭제).
+
+VM을 켤 때마다(콘솔에서 Start한 뒤, Windows PowerShell 또는 Git Bash):
+
+```
+git archive --format=tar HEAD | ssh -i ~/.ssh/rattle_vm ubuntu@<VM_IP> "mkdir -p ~/project && tar -x -C ~/project"
+ssh -i ~/.ssh/rattle_vm ubuntu@<VM_IP> "bash ~/project/ops/cloud/vm-run.sh"
+```
+
+- `git archive`는 커밋된 파일만 보낸다. `secrets/`와 대화 기록은 Git 밖이라 올라가지 않는다. 커밋하지 않은 변경도 가지 않는다.
+- `vm-run.sh`는 tmux 세션 `run`에서 부트스트랩(끝난 단계는 건너뜀), 검증 세 단계, 종료를 차례로 한다. 로그는 `~/bootstrap.log`, `~/verify.log`. 증명 작업처럼 VM을 켜 둬야 하면 `NO_SHUTDOWN=1 bash ~/project/ops/cloud/vm-run.sh`.
+- Stop하면 tmux도 끝난다. 다시 켜면 위 두 줄을 다시 실행한다.
+- 공인 IP는 Stop/Start 뒤에도 보통 그대로지만, 바뀌었으면 콘솔의 Instance access에서 확인한다.
+
+아래 0~3절은 공급자와 상관없는 일반 절차다.
 
 ## 0. 계정 준비 (1회, 사용자)
 
