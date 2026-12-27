@@ -4,7 +4,7 @@ import { createServer, request, type Server } from "node:http";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import type { AddressInfo } from "node:net";
-import { LineReader, MAX_LINE } from "../src/jsonl.ts";
+import { LineReader, MAX_LINE, encodeLine, parseJson } from "../src/jsonl.ts";
 import { check, overrideBase, perform, MAX_RESPONSE_BYTES, type Endpoints } from "../src/provider.ts";
 import { safePath, createShellServer } from "../src/server.ts";
 import { Core, MAX_FORCED_BYTES } from "../src/core.ts";
@@ -29,6 +29,15 @@ test("LineReader: overlong line is dropped up to the next newline only", () => {
   const out = [...r.push(Buffer.alloc(MAX_LINE, 120)), ...r.push(Buffer.from("xx\nok\n"))];
   assert.deepEqual(out, [{ overflow: true }, { line: "ok" }]);
   assert.deepEqual(new LineReader().push(Buffer.concat([Buffer.alloc(MAX_LINE, 120), Buffer.from("\n")])), [{ line: "x".repeat(MAX_LINE) }]);
+});
+
+test("LineReader gives null for non-UTF-8; encodeLine allows MAX_LINE bytes before LF", () => {
+  assert.deepEqual(new LineReader().push(Buffer.from([0xc3, 10, 0x61, 10])), [{ line: null }, { line: "a" }]);
+  const fits = "x".repeat(MAX_LINE - 2); // JSON.stringify adds 2 quotes
+  assert.equal(encodeLine(fits).length, MAX_LINE + 1);
+  assert.throws(() => encodeLine(fits + "x"), RangeError);
+  assert.throws(() => parseJson('"\\ud800"'), SyntaxError);
+  assert.equal(parseJson('"\\ud83e\\udd80"'), "🦀");
 });
 
 test("safePath stays inside the web root", () => {

@@ -3,15 +3,17 @@
 // Usage: node main.ts --data <dir> --models <models.json>
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { LineReader, encodeLine } from "../src/jsonl.ts";
-import { PROTOCOL_VERSION } from "../src/protocol.ts";
+import { LineReader, decodeUtf8, encodeLine, parseJson } from "../src/jsonl.ts";
+import { MAX_RAW_CHUNK, PROTOCOL_VERSION } from "../src/protocol.ts";
 
 type Model = { id: string; label: string; endpoint: string; provider_model: string; tags: string[]; context_window: number; enabled: boolean };
 type Msg = { role: "user" | "assistant"; text: string; model?: string; primary?: boolean; partial?: boolean };
 type Conv = { conv: string; title: string; seq: number; messages: Msg[]; deleted: boolean };
 type Req = {
   req: string; id: string; model: string; primary: boolean; status: number; finished: boolean;
-  decoder: TextDecoder; buf: string; data: string[]; dataSize: number; text: string; textBytes: number; errBody: string; // sizes in UTF-8 bytes, as core/sse
+  // SSE runs on latin1 strings: one char per byte, so .length is the byte count as in core/sse.
+  // Each event is UTF-8 decoded on dispatch; an invalid one is skipped, like an unparsable one.
+  buf: string; data: string[]; dataSize: number; text: string; textBytes: number; errBody: string;
   sent: boolean; ended: boolean; // http_request went out; the shell reported end or failure
   usage: { input_tokens: number; output_tokens: number };
 };
@@ -164,7 +166,7 @@ function onChat(m: any) {
   // Register every request before sending any, so an early failure cannot close the chat.
   const planned = picked.map((model, i) => {
     const req = `r${++reqCounter}`;
-    const r: Req = { req, id, model: model.id, primary: i === 0, status: 0, finished: false, decoder: new TextDecoder("utf-8"),
+    const r: Req = { req, id, model: model.id, primary: i === 0, status: 0, finished: false,
       buf: "", data: [], dataSize: 0, text: "", textBytes: 0, errBody: "", sent: false, ended: false, usage: { input_tokens: 0, output_tokens: 0 } };
     reqs.set(req, r);
     chat.reqs.push(req);
@@ -192,28 +194,28 @@ function sseFeed(r: Req, text: string) {
   while ((nl = buf.indexOf("\n", start)) >= 0) {
     let line = buf.slice(start, nl);
     start = nl + 1;
-    if (Buffer.byteLength(line) > MAX_SSE_LINE) { finish(r, "error", "response_too_large", "line exceeds 64 KiB"); return; }
+    if (line.length > MAX_SSE_LINE) { finish(r, "error", "response_too_large", "line exceeds 64 KiB"); return; }
     if (line.endsWith("\r")) line = line.slice(0, -1);
     if (line === "") { sseDispatch(r); }
     else if (line.startsWith("data:")) {
       const value = line.slice(line[5] === " " ? 6 : 5);
-      r.dataSize += Buffer.byteLength(value) + (r.data.length > 0 ? 1 : 0); // LF joins values, as core/sse
+      r.dataSize += value.length + (r.data.length > 0 ? 1 : 0); // LF joins values, as core/sse
       if (r.dataSize > MAX_SSE_EVENT) { finish(r, "error", "response_too_large", "event exceeds 1 MiB"); return; }
       r.data.push(value);
     }
     if (r.finished) return;
   }
   r.buf = buf.slice(start);
-  if (Buffer.byteLength(r.buf) > MAX_SSE_LINE) finish(r, "error", "response_too_large", "line exceeds 64 KiB");
+  if (r.buf.length > MAX_SSE_LINE) finish(r, "error", "response_too_large", "line exceeds 64 KiB");
 }
 function sseDispatch(r: Req) {
   if (r.data.length === 0) return;
-  const data = r.data.join("\n");
+  const data = decodeUtf8(Buffer.from(r.data.join("\n"), "latin1"));
   r.data = [];
   r.dataSize = 0;
-  if (data === "[DONE]") return;
+  if (data === null || data === "[DONE]") return;
   let ev: any;
-  try { ev = JSON.parse(data); } catch { return; }
+  try { ev = parseJson(data); } catch { return; }
   if (ev?.error) { finish(r, "error", "provider_error", String(ev.error.message ?? "provider error").slice(0, 500)); return; }
   const piece = ev?.choices?.[0]?.delta?.content;
   if (typeof piece === "string" && piece) {
@@ -234,16 +236,23 @@ function onHttp(m: any) {
   if (!r || r.finished) return; // unknown or already finished: no state change
   if (m.t === "http_head") { r.status = Number(m.status) || 0; return; }
   if (m.t === "http_chunk") {
-    if (typeof m.b64 !== "string") return;
+    if (typeof m.b64 !== "string") return finish(r, "error", "bad_message", "http_chunk needs b64");
+    if (r.status === 200) {
+      // Same order as core/provider: encoded length, strict base64 (canonical round trip), decoded size.
+      if (m.b64.length > Math.ceil(MAX_RAW_CHUNK / 3) * 4) return finish(r, "error", "response_too_large", "chunk exceeds 512 KiB");
+      const bytes = Buffer.from(m.b64, "base64");
+      if (bytes.toString("base64") !== m.b64) return finish(r, "error", "bad_message", "b64 is not standard base64");
+      if (bytes.length > MAX_RAW_CHUNK) return finish(r, "error", "response_too_large", "chunk exceeds 512 KiB");
+      return sseFeed(r, bytes.toString("latin1"));
+    }
     const bytes = Buffer.from(m.b64, "base64");
-    if (r.status === 200) sseFeed(r, r.decoder.decode(bytes, { stream: true }));
-    else if (r.errBody.length < MAX_ERR_BODY) r.errBody += bytes.toString("utf8").slice(0, MAX_ERR_BODY - r.errBody.length);
+    if (r.errBody.length < MAX_ERR_BODY) r.errBody += bytes.toString("utf8").slice(0, MAX_ERR_BODY - r.errBody.length);
     return;
   }
   if (m.t === "http_end") {
     r.ended = true;
     if (r.status !== 200) return finish(r, "error", `provider_http_${r.status}`, r.errBody.slice(0, 500));
-    sseFeed(r, r.decoder.decode() + "\n\n");
+    sseFeed(r, "\n\n");
     return finish(r, "done");
   }
   if (m.t === "http_fail") r.ended = true;
@@ -282,7 +291,7 @@ function onQuery(m: any) {
 
 function handle(line: string) {
   let m: any;
-  try { m = JSON.parse(line); } catch { return err("bad_json", "line is not JSON"); }
+  try { m = parseJson(line); } catch { return err("bad_json", "line is not JSON"); }
   if (!m || typeof m !== "object" || typeof m.t !== "string") return err("bad_message", "missing t");
   switch (m.t) {
     case "hello": return out({ t: "ready", version: PROTOCOL_VERSION, models: models.map(({ id, label, tags }) => ({ id, label, tags })) });
@@ -298,6 +307,7 @@ const reader = new LineReader();
 process.stdin.on("data", (chunk: Buffer) => {
   for (const f of reader.push(chunk)) {
     if ("overflow" in f) err("line_too_long", "line exceeds 1 MiB");
+    else if (f.line === null) err("bad_json", "line is not UTF-8");
     else if (f.line.trim()) handle(f.line);
   }
 });

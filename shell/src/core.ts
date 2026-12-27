@@ -1,6 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { LineReader, encodeLine } from "./jsonl.ts";
+import { parseJson, LineReader, encodeLine } from "./jsonl.ts";
 import { PROTOCOL_VERSION, validate, type CoreMessage, type ModelInfo } from "./protocol.ts";
 
 // Bytes queued for a core that is not reading. New work stops at the first cap;
@@ -41,7 +41,7 @@ export class Core extends EventEmitter {
       for (const f of reader.push(chunk)) {
         if ("overflow" in f) { this.emit("protocol_error", "line_too_long"); continue; }
         let msg: CoreMessage | null = null;
-        try { msg = validate(JSON.parse(f.line)); } catch { msg = null; }
+        try { msg = f.line === null ? null : validate(parseJson(f.line)); } catch { msg = null; }
         if (!msg) { this.emit("protocol_error", "bad_message"); continue; }
         if (msg.t === "ready") {
           clearTimeout(timer);

@@ -1,8 +1,22 @@
 // JSON Lines framing for the core pipe. Mirrors the core's own rule (docs/core-protocol.md §3):
-// keep at most MAX_LINE bytes before "\n"; past that, drop bytes until the next "\n".
+// keep at most MAX_LINE bytes before "\n" (the LF itself not counted); past that, drop bytes until the next "\n".
 export const MAX_LINE = 1024 * 1024;
 
-export type Frame = { line: string } | { overflow: true };
+// line is null when the bytes are not valid UTF-8 (the Rust core refuses them too).
+export type Frame = { line: string | null } | { overflow: true };
+const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+
+export function decodeUtf8(bytes: Uint8Array): string | null {
+  try { return utf8.decode(bytes); } catch { return null; }
+}
+
+// JSON.parse that also refuses lone surrogates ("\ud800") in keys and strings, as core/json does.
+export function parseJson(s: string): any {
+  return JSON.parse(s, (k, v) => {
+    if (!k.isWellFormed() || (typeof v === "string" && !v.isWellFormed())) throw new SyntaxError("lone surrogate");
+    return v;
+  });
+}
 
 export class LineReader {
   private parts: Buffer[] = [];
@@ -28,7 +42,7 @@ export class LineReader {
       }
       if (nl < 0) break;
       if (this.discarding) out.push({ overflow: true });
-      else out.push({ line: Buffer.concat(this.parts).toString("utf8") });
+      else out.push({ line: decodeUtf8(Buffer.concat(this.parts)) });
       this.parts = [];
       this.size = 0;
       this.discarding = false;
@@ -41,7 +55,7 @@ export class LineReader {
 }
 
 export function encodeLine(msg: unknown): string {
-  const s = JSON.stringify(msg) + "\n";
+  const s = JSON.stringify(msg);
   if (Buffer.byteLength(s) > MAX_LINE) throw new RangeError("Message exceeds line limit");
-  return s;
+  return s + "\n";
 }

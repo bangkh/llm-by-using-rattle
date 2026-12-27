@@ -351,7 +351,52 @@ test("SSE event limit is 1 MiB of joined data, with LF only between values", asy
 
 test("answer limit is 4 MiB of UTF-8 text; one more byte aborts", async () => {
   const delta = (s: string) => `data: ${JSON.stringify({ choices: [{ delta: { content: s } }] })}\n\n`;
-  const full = delta("🦀".repeat(8192)).repeat(128); // 128 x 32,768 B = 4 MiB
-  await assertLimit(Buffer.from(full + "data: [DONE]\n\n"), false);
-  await assertLimit(Buffer.from(full + delta("x") + "data: [DONE]\n\n"), true);
+  // 127 x 32,768 B + 32,764 B + n x "x" = 4,194,303 / 4,194,304 / 4,194,305 bytes.
+  const head = delta("🦀".repeat(8192)).repeat(127);
+  for (const [n, over] of [[3, false], [4, false], [5, true]] as const) {
+    await assertLimit(Buffer.from(head + delta("🦀".repeat(8191) + "x".repeat(n)) + "data: [DONE]\n\n"), over);
+  }
+});
+
+test("http_chunk: over 512 KiB is response_too_large, non-standard base64 is bad_message", async () => {
+  const cases: [string, string][] = [
+    [Buffer.alloc(512 * 1024 + 1, 32).toString("base64"), "response_too_large"], // 699,052 chars, same as 512 KiB
+    ["aGk", "bad_message"], // missing padding
+    ["aGl=", "bad_message"], // nonzero trailing bits
+    ["aG k=", "bad_message"],
+  ];
+  for (const [b64, code] of cases) {
+    const { core } = await started();
+    const { reqs } = await chat(core, "u1", ["a"]);
+    core.send({ t: "http_head", req: reqs[0].req, status: 200, headers: [] });
+    core.send({ t: "http_chunk", req: reqs[0].req, b64 });
+    const seen = await core.until(m => m.t === "done" || m.t === "error");
+    assert.equal(seen.at(-1).code, code, b64.slice(0, 8));
+    assert.ok(seen.some(m => m.t === "http_abort" && m.req === reqs[0].req));
+    await assertQuiet(core);
+    await core.close();
+  }
+});
+
+test("an SSE event that is not UTF-8 or has a lone surrogate is skipped like bad JSON", async () => {
+  const bad = Buffer.concat([
+    Buffer.from('data: {"choices":[{"delta":{"content":"'), Buffer.from([0xff, 0xfe]), Buffer.from('"}}]}\n\n'),
+    Buffer.from('data: {"choices":[{"delta":{"content":"\\ud800"}}]}\n\n'),
+    BASIC,
+  ]);
+  const { seen } = await runSse(bad);
+  assert.equal(seen.at(-1).t, "done");
+  assert.equal(seen.filter(m => m.t === "delta").map(m => m.text).join(""), BASIC_TEXT);
+});
+
+test("an input line that is not UTF-8 or has a lone surrogate is bad_json", async () => {
+  const { core } = await started();
+  for (const line of [Buffer.from([0x7b, 0xff, 0x7d, 10]), Buffer.from('{"t":"list_models","id":"\\udc00"}\n')]) {
+    core.child.stdin!.write(line);
+    const m = await core.next();
+    assert.equal(m.t, "error", JSON.stringify(m));
+    assert.equal(m.code, "bad_json");
+  }
+  await assertQuiet(core);
+  await core.close();
 });

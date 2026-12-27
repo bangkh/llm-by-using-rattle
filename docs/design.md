@@ -221,12 +221,29 @@ docs/
 - 가짜 공급자로 브라우저 API까지 종단 간 확인(실제 API 호출과 브라우저 화면 확인은 아직)
 - `core/sse/`: Rattle `sse` 모듈 초안과 로컬 방식 검사(분할 불변성 퍼징 포함). Rattle·AnTT 검사는 아직
 
-남은 일:
+완료 (Codex·Claude, 2026-12-28):
 
-1. `check.sh check`, `check.sh analyze` 실행 결과 기록
-2. `ops/cloud/bootstrap.sh`(Codex), `ops/cloud/README.md` VM 운영 절차(Claude) 작성
-3. 사용자가 클라우드 계정과 VM을 준비한다
-4. VM에서 부트스트랩, 공식 `tests/programs/cat` 빌드, `policy.rt` 계약 검사
+- Codex: `core/lines`, `base64`, `json`, `provider` 구현과 `core/tests/driver.rs` 실험 코어. 계약을 뺀 rustc 빌드가 적합성 테스트를 모두 통과한다(커밋 320377e).
+- `check.sh analyze` 통과(Bazel 분석만). `check.sh check`는 AnTT가 이 PC 메모리로 빌드되지 않아 보류.
+- `ops/cloud/bootstrap.sh`(Codex), `ops/cloud/README.md`(Claude) 작성. 둘 다 VM에서는 아직 실행하지 않았다.
+- 교차 검토로 두 코어의 상한을 UTF-8 바이트 기준으로 맞추고, base64와 잘못된 UTF-8 처리를 통일했다. 적합성 테스트 32개를 두 코어가 모두 통과한다.
+- 작업 산출물은 D 드라이브에만 둔다. WSL Ubuntu를 `D:\WSL\Ubuntu`로 옮겼다(백업 `D:\WSL\backup\ubuntu-2026-12-28.tar`).
+
+### 사용자가 할 일 (여기서 막힘)
+
+나머지는 모두 VM이 있어야 진행된다. 순서는 [ops/cloud/README.md](../ops/cloud/README.md)에 있다.
+
+1. 클라우드 계정을 만들고 예산 알림을 건다.
+2. x86-64, Ubuntu 24.04, 32 GiB 이상, AVX2, vCPU 8개 이상인 VM을 만든다.
+3. `ssh-keygen -t ed25519 -f $HOME\.ssh\rattle_vm`로 키를 만들어 VM에 등록하고, 접속 주소를 Claude에게 알려 준다.
+4. (선택) 실제 모델 호출을 시험하려면 `secrets/openrouter.key`에 OpenRouter 키를 넣는다. 저장소에는 올라가지 않는다. `data/models.json`의 모델 ID도 그때 확인한다.
+
+VM이 생기면 할 일 (Claude·Codex):
+
+1. VM에서 부트스트랩, 공식 `tests/programs/cat` 빌드
+2. `experiments/rattle/check.sh check`, `full`과 `core/check.sh full`로 명세와 계약 검사
+3. 첫 미해결 목표부터 증명. 고의로 망가뜨린 구현이 거절되는지도 확인한다.
+4. bootstrap.sh의 bazelisk sha256이 공식 릴리스 값과 같은지 확인
 
 완료 기준: 위 결과를 `docs/spikes.md`에 기록. VM이 준비되기 전에는 로컬 방식으로 Phase 1을 진행한다.
 
