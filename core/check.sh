@@ -23,7 +23,7 @@ export LLM_TMP=$work ANTT_CACHE_DIR=$work/antt-cache
 modules=(lines base64 json sse provider session router budget store)
 
 case ${1:-host} in
-  host|conformance)
+  host|conformance|build)
     echo 'Local rustc build, contracts excluded. No Rattle verdict.'
     flags=(--edition=2024 -C overflow-checks=yes -C debug-assertions=yes -A dead_code -L "$work")
     for name in "${modules[@]}"; do
@@ -41,8 +41,15 @@ case ${1:-host} in
     else
       cp tests/driver.rs "$work/main.rs"
       rustc "${flags[@]}" "$work/main.rs" -o "$work/core"
-      export CORE_CMD="[\"$work/core\"]"
-      node --test ../shell/tests/conformance.test.ts
+      if [[ $1 == build ]]; then
+        # For the real shell: node shell/src/main.ts --core "$LAB/bin/llm-core" (run in WSL).
+        install -Dm755 "$work/core" "$LAB/bin/llm-core"
+        echo "Built $LAB/bin/llm-core"
+      else
+        export CORE_CMD="[\"$work/core\"]"
+        # Conformance, plus the shell end-to-end tests (fake provider, browser API) on this core.
+        node --test ../shell/tests/conformance.test.ts ../shell/tests/shell.test.ts
+      fi
     fi
     ;;
   analyze|full)
@@ -60,5 +67,5 @@ case ${1:-host} in
     bazel --batch --output_user_root="$LAB/bazel-root" --output_base="$work/bazel-out-base" \
       --host_jvm_args="-Djava.io.tmpdir=$TMPDIR" build "${args[@]}" //lines //base64 //json //sse //provider //session //router //budget //store
     ;;
-  *) echo 'Expected host, conformance, analyze or full' >&2; exit 2 ;;
+  *) echo 'Expected host, conformance, build, analyze or full' >&2; exit 2 ;;
 esac

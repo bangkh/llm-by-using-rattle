@@ -233,15 +233,16 @@ docs/
 
 - `core/router`, `core/budget`, `core/store` Rattle 모듈과 명세 초안. 실험 코어(`core/tests/driver.rs`)가 이 모듈로 라우팅, 컨텍스트, 지출 상한, 로그를 처리한다.
 - 참조 코어에 지출 상한과 잘린 로그 복구를 넣었다. 두 코어가 적합성 테스트 37개를 통과하고, 라우터는 `fixtures/router.tsv` 34건에서 일치한다. 계약을 뺀 rustc 빌드이며 Rattle 증명은 아직이다.
-- `session` 모듈은 아직 실험 코어 안에 있다(Phase 2 항목).
+- `core/session`: 진행 중 요청 표. 요청은 `take`로 한 번만 빠지므로 최대 한 번 끝난다.
+- Rust 실험 코어를 실제 셸에 붙여 가짜 공급자로 종단 간 확인했다(`core/check.sh build`, 적합성과 셸 종단 간 테스트 51개 통과).
 
 ### 사용자가 할 일 (여기서 막힘)
 
 나머지는 모두 VM이 있어야 진행된다. 순서는 [ops/cloud/README.md](../ops/cloud/README.md)에 있다.
 
-1. 클라우드 계정을 만들고 예산 알림을 건다.
-2. x86-64, Ubuntu 24.04, 32 GiB 이상, AVX2, vCPU 8개 이상인 VM을 만든다.
-3. `ssh-keygen -t ed25519 -f $HOME\.ssh\rattle_vm`로 키를 만들어 VM에 등록하고, 접속 주소를 Claude에게 알려 준다.
+1. ~~클라우드 계정, VM, SSH 키~~: 완료(2026-12-28, Oracle Cloud, [ops/cloud/README.md](../ops/cloud/README.md) 맨 위). 첫 부트스트랩은 `rattle-bootstrap` 단계에서 VM을 멈춰 중단됐다.
+2. 다음 VM 세션: 콘솔에서 `rattle-vm`을 Start하고 Claude에게 알려 준다. Claude가 `vm-run.sh`로 부트스트랩을 이어 하고, 검증이 끝나면 VM이 스스로 꺼진다.
+3. (선택) 예산 알림을 건다(Billing → Budgets).
 4. (선택) 지출 상한을 쓰려면 `data/models.json`에 모델별 `price`(100만 토큰당 마이크로달러)와 `spend_limit`을 넣는다. 지금은 단가를 확인하지 않아 비워 두었다(상한 없음).
 5. (선택) 실제 모델 호출을 시험하려면 `secrets/openrouter.key`에 OpenRouter 키를 넣는다. 저장소에는 올라가지 않는다. `data/models.json`의 모델 ID도 그때 확인한다.
 
