@@ -11,7 +11,8 @@ type Msg = { role: "user" | "assistant"; text: string; model?: string; primary?:
 type Conv = { conv: string; title: string; seq: number; messages: Msg[]; deleted: boolean };
 type Req = {
   req: string; id: string; model: string; primary: boolean; status: number; finished: boolean;
-  decoder: TextDecoder; buf: string; data: string[]; text: string; errBody: string;
+  decoder: TextDecoder; buf: string; data: string[]; dataSize: number; text: string; textBytes: number; errBody: string; // sizes in UTF-8 bytes, as core/sse
+  sent: boolean; ended: boolean; // http_request went out; the shell reported end or failure
   usage: { input_tokens: number; output_tokens: number };
 };
 
@@ -110,6 +111,8 @@ let reqCounter = 0;
 function finish(r: Req, how: "done" | "error", code = "", message = "") {
   if (r.finished) return;
   r.finished = true;
+  // Every early end (limit, stream error, cancel) stops the transfer too, not just the parsing.
+  if (how === "error" && r.sent && !r.ended) out({ t: "http_abort", req: r.req });
   const chat = chats.get(r.id);
   if (chat && r.text) {
     record({ k: "msg", conv: chat.conv, msg: { role: "assistant", text: r.text, model: r.model, primary: r.primary, ...(how === "error" ? { partial: true } : {}) } });
@@ -162,7 +165,7 @@ function onChat(m: any) {
   const planned = picked.map((model, i) => {
     const req = `r${++reqCounter}`;
     const r: Req = { req, id, model: model.id, primary: i === 0, status: 0, finished: false, decoder: new TextDecoder("utf-8"),
-      buf: "", data: [], text: "", errBody: "", usage: { input_tokens: 0, output_tokens: 0 } };
+      buf: "", data: [], dataSize: 0, text: "", textBytes: 0, errBody: "", sent: false, ended: false, usage: { input_tokens: 0, output_tokens: 0 } };
     reqs.set(req, r);
     chat.reqs.push(req);
     return { model, r };
@@ -172,6 +175,7 @@ function onChat(m: any) {
     const messages = context({ ...conv!, messages: history }, text, model);
     if (!messages) return finish(r, "error", "context_too_long", "message does not fit the model context");
     const body = { model: model.provider_model, messages, stream: true, max_tokens: MAX_OUTPUT_TOKENS, stream_options: { include_usage: true } };
+    r.sent = true;
     out({ t: "http_request", req, endpoint: model.endpoint, method: "POST", path: model.endpoint === "ollama" ? "/v1/chat/completions" : "/api/v1/chat/completions",
       headers: [["content-type", "application/json"], ["accept", "text/event-stream"]], body_b64: Buffer.from(JSON.stringify(body)).toString("base64") });
   });
@@ -179,36 +183,44 @@ function onChat(m: any) {
 }
 
 // SSE: lines end with \n (optionally \r\n); a blank line dispatches the event's data lines.
+// Linear in the input: scan by index and copy the unfinished tail once; event size is a running count.
 function sseFeed(r: Req, text: string) {
-  r.buf += text;
   if (r.finished) return;
+  const buf = r.buf + text;
+  let start = 0;
   let nl: number;
-  while ((nl = r.buf.indexOf("\n")) >= 0) {
-    let line = r.buf.slice(0, nl);
-    r.buf = r.buf.slice(nl + 1);
+  while ((nl = buf.indexOf("\n", start)) >= 0) {
+    let line = buf.slice(start, nl);
+    start = nl + 1;
+    if (Buffer.byteLength(line) > MAX_SSE_LINE) { finish(r, "error", "response_too_large", "line exceeds 64 KiB"); return; }
     if (line.endsWith("\r")) line = line.slice(0, -1);
-    if (line === "") { sseDispatch(r); continue; }
-    if (line.startsWith(":")) continue;
-    if (line.startsWith("data:")) {
-      r.data.push(line.slice(line[5] === " " ? 6 : 5));
-      if (r.data.reduce((n, d) => n + d.length + 1, 0) > MAX_SSE_EVENT) { finish(r, "error", "response_too_large", "event exceeds 1 MiB"); return; }
+    if (line === "") { sseDispatch(r); }
+    else if (line.startsWith("data:")) {
+      const value = line.slice(line[5] === " " ? 6 : 5);
+      r.dataSize += Buffer.byteLength(value) + 1;
+      if (r.dataSize > MAX_SSE_EVENT) { finish(r, "error", "response_too_large", "event exceeds 1 MiB"); return; }
+      r.data.push(value);
     }
     if (r.finished) return;
   }
-  if (r.buf.length > MAX_SSE_LINE) finish(r, "error", "response_too_large", "line exceeds 64 KiB");
+  r.buf = buf.slice(start);
+  if (Buffer.byteLength(r.buf) > MAX_SSE_LINE) finish(r, "error", "response_too_large", "line exceeds 64 KiB");
 }
 function sseDispatch(r: Req) {
   if (r.data.length === 0) return;
   const data = r.data.join("\n");
   r.data = [];
+  r.dataSize = 0;
   if (data === "[DONE]") return;
   let ev: any;
   try { ev = JSON.parse(data); } catch { return; }
   if (ev?.error) { finish(r, "error", "provider_error", String(ev.error.message ?? "provider error").slice(0, 500)); return; }
   const piece = ev?.choices?.[0]?.delta?.content;
   if (typeof piece === "string" && piece) {
-    if (r.text.length + piece.length > MAX_RESPONSE_TEXT) { finish(r, "error", "response_too_large", "answer exceeds 4 MiB"); return; }
+    const pieceBytes = Buffer.byteLength(piece);
+    if (r.textBytes + pieceBytes > MAX_RESPONSE_TEXT) { finish(r, "error", "response_too_large", "answer exceeds 4 MiB"); return; }
     r.text += piece;
+    r.textBytes += pieceBytes;
     out({ t: "delta", id: r.id, model: r.model, text: piece });
   }
   const u = ev?.usage;
@@ -229,10 +241,12 @@ function onHttp(m: any) {
     return;
   }
   if (m.t === "http_end") {
+    r.ended = true;
     if (r.status !== 200) return finish(r, "error", `provider_http_${r.status}`, r.errBody.slice(0, 500));
     sseFeed(r, r.decoder.decode() + "\n\n");
     return finish(r, "done");
   }
+  if (m.t === "http_fail") r.ended = true;
   if (m.t === "http_fail") return finish(r, "error", "provider_unreachable", String(m.reason ?? "failed"));
 }
 
@@ -242,8 +256,7 @@ function onCancel(m: any) {
   for (const q of chat.reqs) {
     const r = reqs.get(q)!;
     if (r.finished) continue;
-    out({ t: "http_abort", req: q });
-    finish(r, "error", "cancelled", "cancelled by user");
+    finish(r, "error", "cancelled", "cancelled by user"); // finish sends the http_abort
   }
 }
 

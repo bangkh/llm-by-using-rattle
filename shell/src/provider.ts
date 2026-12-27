@@ -7,6 +7,7 @@ export type Endpoints = Record<string, Endpoint>;
 const METHODS = new Set(["POST"]);
 const HEADER_NAMES = new Set(["content-type", "accept"]);
 const MAX_BODY = 4 * 1024 * 1024;
+export const MAX_RESPONSE_BYTES = 16 * 1024 * 1024;
 const TIMEOUT_MS = 180_000;
 
 // A base URL override is for local fakes only: loopback http, and the key is never attached to it.
@@ -56,7 +57,15 @@ export async function perform(r: HttpRequest, endpoints: Endpoints, send: Send, 
     }
     send({ t: "http_head", req: r.req, status: res.status, headers: [...res.headers].filter(([k]) => k !== "set-cookie") });
     if (res.body) {
+      let total = 0;
       for await (const chunk of res.body as AsyncIterable<Uint8Array>) {
+        total += chunk.length;
+        // Backstop for a core that stops parsing but never aborts: the shell stops reading on its own.
+        if (total > MAX_RESPONSE_BYTES) {
+          await res.body.cancel().catch(() => {});
+          send({ t: "http_fail", req: r.req, reason: "response_too_large" });
+          return;
+        }
         for (let i = 0; i < chunk.length; i += MAX_RAW_CHUNK) {
           send({ t: "http_chunk", req: r.req, b64: Buffer.from(chunk.subarray(i, i + MAX_RAW_CHUNK)).toString("base64") });
         }

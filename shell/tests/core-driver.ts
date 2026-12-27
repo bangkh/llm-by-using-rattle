@@ -2,7 +2,7 @@
 // CORE_CMD: JSON array, the core program and leading args. Default: the TypeScript reference core.
 // The driver appends: --data <dir> --models <file>.
 import { spawn, type ChildProcess } from "node:child_process";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { LineReader } from "../src/jsonl.ts";
@@ -27,8 +27,16 @@ export function coreCommand(): [string, string[]] {
   return [process.execPath, [resolve(here, "../reference-core/main.ts")]];
 }
 
+// Test data goes to the D drive when there is one (C is nearly full on the dev PC). LLM_TMP overrides.
+const TMP_ROOT = process.env.LLM_TMP
+  ?? (existsSync("D:/") ? "D:/llm-by_using_rattle-tmp" : existsSync("/mnt/d") ? "/mnt/d/llm-by_using_rattle-tmp" : tmpdir());
+const made: string[] = [];
+process.on("exit", () => { for (const d of made) rmSync(d, { recursive: true, force: true }); });
+
 export function tempData(models: object = TEST_MODELS) {
-  const dir = mkdtempSync(resolve(tmpdir(), "core-test-"));
+  mkdirSync(TMP_ROOT, { recursive: true });
+  const dir = mkdtempSync(resolve(TMP_ROOT, "core-test-"));
+  made.push(dir);
   const file = resolve(dir, "models.json");
   writeFileSync(file, JSON.stringify(models));
   return { dir, file };

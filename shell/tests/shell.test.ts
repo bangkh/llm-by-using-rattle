@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import type { AddressInfo } from "node:net";
 import { LineReader, MAX_LINE } from "../src/jsonl.ts";
-import { check, overrideBase, type Endpoints } from "../src/provider.ts";
+import { check, overrideBase, perform, MAX_RESPONSE_BYTES, type Endpoints } from "../src/provider.ts";
 import { safePath, createShellServer } from "../src/server.ts";
 import { Core, MAX_FORCED_BYTES } from "../src/core.ts";
 import { FIXTURES, coreCommand, tempData } from "./core-driver.ts";
@@ -75,6 +75,24 @@ test("a core that stops reading is restarted once response bytes pass the cap", 
   assert.ok(refused, "send must refuse past the cap");
   assert.match(await down, /exit|signal/);
   core.stop();
+});
+
+test("shell stops reading a response past MAX_RESPONSE_BYTES", async () => {
+  const block = Buffer.alloc(1024 * 1024, 120);
+  const server = createServer((_req, res) => {
+    res.writeHead(200);
+    let sent = 0;
+    const pump = () => { while (sent <= MAX_RESPONSE_BYTES + block.length) { sent += block.length; if (!res.write(block)) return res.once("drain", pump); } res.end(); };
+    pump();
+  });
+  await new Promise<void>(r => server.listen(0, "127.0.0.1", () => r()));
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const msgs: any[] = [];
+  await perform({ req: "r1", endpoint: "x", method: "POST", path: "/p", headers: [], body_b64: "" }, { x: { base, paths: ["/p"] } }, m => msgs.push(m), new AbortController().signal);
+  server.close();
+  assert.deepEqual(msgs.at(-1), { t: "http_fail", req: "r1", reason: "response_too_large" });
+  const relayed = msgs.filter(m => m.t === "http_chunk").reduce((n, m) => n + Buffer.from(m.b64, "base64").length, 0);
+  assert.ok(relayed <= MAX_RESPONSE_BYTES, `relayed ${relayed}`);
 });
 
 // ---- end to end: browser API -> shell -> reference core -> shell -> fake provider ----

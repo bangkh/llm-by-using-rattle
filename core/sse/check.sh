@@ -7,7 +7,9 @@ export LAB=${LAB:-/mnt/d/llm-by_using_rattle-tools}
 export RUSTUP_HOME=$LAB/rustup CARGO_HOME=$LAB/cargo
 export PATH=$LAB/cargo/bin:$PATH
 export RUSTUP_TOOLCHAIN=${RUSTUP_TOOLCHAIN:-nightly-2026-08-15}
-work=$(mktemp -d /tmp/sse-check.XXXXXXXX)
+# Keep build output on D (C is nearly full).
+mkdir -p "$LAB/tmp"
+work=$(mktemp -d "$LAB/tmp/sse-check.XXXXXXXX")
 trap 'rm -r -- "$work"' EXIT
 
 # Drop: inner target attribute, #[total], #[derive(Drop)], and contract clause lines.

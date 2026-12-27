@@ -179,6 +179,7 @@ test("an error event inside the stream ends that model with an error", async () 
   const seen = await core.until(m => m.t === "error" || m.t === "done");
   assert.equal(seen.at(-1).t, "error");
   assert.equal(seen.at(-1).code, "provider_error");
+  assert.ok(seen.some(m => m.t === "http_abort"), "a stream error stops the transfer");
   await assertQuiet(core);
   await core.close();
 });
@@ -270,6 +271,7 @@ test("an SSE line over 64 KiB ends that model with response_too_large; the core 
   feed(core, reqs[0].req, Buffer.from("data: " + "x".repeat(70 * 1024)), 8192);
   const seen = await core.until(m => m.t === "error" || m.t === "done");
   assert.equal(seen.at(-1).code, "response_too_large");
+  assert.ok(seen.some(m => m.t === "http_abort" && m.req === reqs[0].req), "limit must also stop the transfer");
   await assertQuiet(core);
   await core.close();
 });
@@ -290,5 +292,15 @@ test("a conversation larger than one line is returned truncated, newest first ke
   assert.ok(m.data.messages.length >= 1 && m.data.messages.length < 3);
   assert.equal(m.data.messages.at(-1).text[0], "2");
   await assertQuiet(core);
+  await core.close();
+});
+
+test("many tiny data lines are parsed in linear time", async () => {
+  const { core } = await started();
+  const { reqs } = await chat(core, "u1", ["a"]);
+  // 150k empty data lines in one event: quadratic size counting or buffer copying would time out.
+  feed(core, reqs[0].req, Buffer.from("data:\n".repeat(150_000) + "\n" + BASIC.toString("utf8")), 512 * 1024);
+  const seen = await core.until(m => m.t === "done" || m.t === "error", 5000);
+  assert.equal(seen.at(-1).t, "done");
   await core.close();
 });
