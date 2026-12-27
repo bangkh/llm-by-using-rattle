@@ -1,8 +1,8 @@
--- Specs for core/sse. Draft by Claude: NOT yet checked by AnTT (antt was not built when written).
-from Prim.Native.Nat use suc, zero
-from RattleGenerated.Prelude use
-    Bool, List, None, Option, Some, [], cond, eqb, false, length, true, ℕ, ◌++◌, ◌+◌, ◌-◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌≥◌
-from native.List use get_elem?, get_or
+from Prim.Native.Nat use ℕ, ◌-◌
+from native.Bool use eqb
+from native.List use get_or, length
+from std.Bool use Bool, cond, true, false
+from std.List use List, [], ◌∷◌
 
 -- Line kinds: 0 blank, 1 comment (":"), 2 "data:", 3 any other field.
 abbrev pub is_data : List ℕ → Bool

@@ -2,13 +2,24 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 export LAB=${LAB:-/mnt/d/llm-by_using_rattle-tools}
+if [[ -n ${WSL_DISTRO_NAME:-} ]]; then
+  mountpoint -q /mnt/d && [[ $(realpath -m "$LAB") == /mnt/d/* ]] || {
+    echo 'WSL needs a mounted D: drive and LAB under /mnt/d.' >&2
+    exit 2
+  }
+fi
+# The existing WSL checkout is input only.
 export RATTLE_SRC=${RATTLE_SRC:-$HOME/.local/share/llm-by_using_rattle/3237c149}
 export RUSTUP_HOME=$LAB/rustup CARGO_HOME=$LAB/cargo BAZELISK_HOME=$LAB/bazelisk
+export CARGO_TARGET_DIR=$LAB/target XDG_CACHE_HOME=$LAB/cache
+export TMPDIR=$LAB/tmp TMP=$LAB/tmp TEMP=$LAB/tmp
+mkdir -p "$TMPDIR"
 export PATH=$LAB/bin:$LAB/cargo/bin:$LAB/target/release:$PATH
 export RUSTUP_TOOLCHAIN=nightly-2026-08-15
 export USE_BAZEL_VERSION=9.3.1
-work=$(mktemp -d /tmp/llm-rattle.XXXXXXXX)
+work=$(mktemp -d "$TMPDIR/llm-rattle.XXXXXXXX")
 trap 'rm -r -- "$work"' EXIT
+export ANTT_CACHE_DIR=$work/antt-cache
 
 case ${1:-check} in
   check|smoke)
@@ -21,16 +32,22 @@ case ${1:-check} in
     if [[ ${1:-check} == check ]]; then node tests/check.ts "$work"; fi
     ;;
   analyze|full)
-    cp -r BUILD.bazel MODULE.bazel src specs proofs "$work/"
-    ln -s "$RATTLE_SRC" "$work/upstream"
+    mkdir "$work/module"
+    cp -r BUILD.bazel MODULE.bazel src specs proofs "$work/module/"
+    ln -s "$RATTLE_SRC" "$work/module/upstream"
     root=$PWD
-    cd "$work"
+    cd "$work/module"
+    args=(--repository_cache="$LAB/bazel-repos/v1")
     if [[ $1 == analyze ]]; then
-      bazel --batch build --repository_cache="$LAB/bazel-repos/v1" --nobuild //:llm_policy
-    else
-      test -x "$RATTLE_SRC/rattle/build/rattle" || { echo 'Missing bootstrapped Rattle compiler' >&2; exit 1; }
-      bazel --batch build --repository_cache="$LAB/bazel-repos/v1" //:llm_policy
-      node "$root/tests/bridge.test.ts" "$work/bazel-bin/llm_policy"
+      args+=(--nobuild)
+    elif [[ ! -x $RATTLE_SRC/rattle/build/rattle ]]; then
+      echo 'Missing bootstrapped Rattle compiler' >&2
+      exit 1
+    fi
+    bazel --batch --output_user_root="$LAB/bazel-root" --output_base="$work/bazel-out-base" \
+      --host_jvm_args="-Djava.io.tmpdir=$TMPDIR" build "${args[@]}" //:llm_policy
+    if [[ $1 == full ]]; then
+      node "$root/tests/bridge.test.ts" "$PWD/bazel-bin/llm_policy"
     fi
     ;;
   *) echo 'Expected check, smoke, analyze or full' >&2; exit 2 ;;

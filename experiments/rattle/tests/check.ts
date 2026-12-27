@@ -39,9 +39,17 @@ const results = await Promise.all(samples.map(([m, p, o]) => api.plan(m, 0, 7, p
 assert.equal(prices.replaceAll(" ", ""), "(" + results.map(x => x.hold).join(",") + ")");
 console.log("AnTT prices matched the host process", prices);
 
+// Use the upstream standard library for standalone specs, without generated targets.
+const libraries = ["lines", "base64", "json", "sse", "provider"].map(name => "../../core/" + name);
+for (const dir of libraries) {
+  copyFileSync(dir + "/specs/Lib.antt", src);
+  antt("check", "--no-cache", "-j", "1", "src");
+  console.log("AnTT checked", dir);
+}
+
 // Invoke the upstream grammar, including its separate function body parser.
 const grammar = readFileSync("tests/Grammar.antt", "utf8");
-for (const name of ["src/policy.rt", "src/main.rs", "src/transport.rs", "negative control"]) {
+for (const name of ["negative control", "src/policy.rt", "src/main.rs", "src/transport.rs", ...libraries.map(d => d + "/src/lib.rt")]) {
   const invalid = name === "negative control";
   const bytes = invalid ? Buffer.from("fn main() { let x = ; }") : readFileSync(name);
   writeFileSync(src, `from std.List use [], ◌∷◌

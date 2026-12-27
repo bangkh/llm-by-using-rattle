@@ -1,0 +1,44 @@
+#![targets("x86_64-linux")]
+
+pub const CHUNK: usize = 4096;
+pub const MAX_LINE: usize = 1048576;
+
+// The extra state discards bytes until LF. CR stays in the JSON whitespace.
+#[total]
+pub fn next_size(size: usize, byte: u8) -> usize
+    ensures { result ≡ specs.next_size size byte }
+    ensures bound { result ≤ 1048577 }
+{
+    if byte == 10 { 0 } else if size >= MAX_LINE { MAX_LINE + 1 } else { size + 1 }
+}
+
+#[derive(Drop)]
+pub struct Lines {
+    size: usize,
+    line: Vec<u8>,
+}
+
+impl Lines {
+    pub fn new() -> Lines {
+        Lines { size: 0, line: Vec::new() }
+    }
+
+    // Each LF emits exactly one frame. No frame for an incomplete tail at EOF.
+    pub fn push(&mut self, chunk: &[u8], out: &mut Vec<Result<Vec<u8>, ()>>) {
+        for &byte in chunk {
+            let old = self.size;
+            self.size = next_size(old, byte);
+            if byte == 10 {
+                if old > MAX_LINE {
+                    out.push(Err(()));
+                } else {
+                    out.push(Ok(std::mem::replace(&mut self.line, Vec::new())));
+                }
+            } else if self.size <= MAX_LINE {
+                self.line.push(byte);
+            } else if old == MAX_LINE {
+                self.line.clear();
+            }
+        }
+    }
+}

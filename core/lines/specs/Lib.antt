@@ -1,0 +1,24 @@
+from Prim.Native.Nat use ℕ, ◌+◌
+from native.Bool use eqb, leb
+from std.Bool use cond
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use refl, ◌≡◌
+
+abbrev pub next_size : ℕ → ℕ → ℕ
+next_size size byte = cond (eqb byte 10) 0 (cond (leb 1048576 size) 1048577 (size + 1))
+
+-- Current size and reverse sequence of completed frame lengths, including overflow.
+abbrev pub State : Type 0
+State = ℕ × List ℕ
+
+abbrev pub step : State → ℕ → State
+step s b = (next_size s.0 b, cond (eqb b 10) (s.0 ∷ s.1) s.1)
+
+abbrev pub consume : State → List ℕ → State
+consume s [] = s
+consume s (b ∷ rest) = consume (step s b) rest
+
+pub split : (s : State) (xs ys : List ℕ) →
+    consume s (xs ++ ys) ≡ consume (consume s xs) ys
+split s [] ys = refl
+split s (b ∷ rest) ys = split (step s b) rest ys

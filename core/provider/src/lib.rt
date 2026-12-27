@@ -1,0 +1,86 @@
+#![targets("x86_64-linux")]
+
+use json::Value;
+use sse::Sse;
+
+pub const MAX_CHUNK: usize = 524288;
+pub const MAX_TEXT: usize = 4194304;
+
+#[total]
+pub fn fits(used: usize, extra: usize) -> bool
+    ensures { result ≡ specs.fits used extra }
+{
+    used <= MAX_TEXT && extra <= MAX_TEXT - used
+}
+
+#[derive(Drop)]
+pub enum Error { BadChunk, TooLarge, Upstream }
+
+#[derive(Drop)]
+pub struct Reply {
+    stream: Sse,
+    pub text: String,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+}
+
+fn token_count(v: &Value, key: &str) -> Option<u64> {
+    if let Value::Number(n) = v.get(key)? {
+        let count = n.parse::<u64>().ok()?;
+        if count <= 9007199254740991 { return Some(count); }
+    }
+    None
+}
+
+fn content(event: &Value) -> Option<&str> {
+    if let Value::Array(choices) = event.get("choices")? {
+        if choices.len() > 0 { return choices[0].get("delta")?.get("content")?.text(); }
+    }
+    None
+}
+
+impl Reply {
+    pub fn new() -> Reply {
+        Reply { stream: Sse::new(), text: String::new(), input_tokens: 0, output_tokens: 0 }
+    }
+
+    pub fn chunk(&mut self, b64: &[u8], deltas: &mut Vec<String>) -> Result<(), Error> {
+        if b64.len() > 699052 { return Err(Error::TooLarge); }
+        let raw = base64::decode(b64).map_err(|_| Error::BadChunk)?;
+        if raw.len() > MAX_CHUNK { return Err(Error::TooLarge); }
+        self.feed(&raw, deltas)
+    }
+
+    pub fn finish(&mut self, deltas: &mut Vec<String>) -> Result<(), Error> {
+        self.feed(b"\n\n", deltas)
+    }
+
+    fn feed(&mut self, bytes: &[u8], deltas: &mut Vec<String>) -> Result<(), Error> {
+        let mut events = Vec::new();
+        let status = self.stream.push_checked(bytes, &mut events);
+        for data in events.iter() {
+            if data.as_slice() == b"[DONE]" { continue; }
+            let event = match json::parse(data) {
+                Ok(v) => v,
+                Err(()) => continue,
+            };
+            if event.get("error").is_some() { return Err(Error::Upstream); }
+            if let Some(piece) = content(&event) {
+                if !fits(self.text.len(), piece.len()) { return Err(Error::TooLarge); }
+                if piece.len() != 0 {
+                    self.text.push_str(piece);
+                    deltas.push(piece.to_string());
+                }
+            }
+            if let Some(usage) = event.get("usage") {
+                if let Some(input) = token_count(usage, "prompt_tokens") {
+                    if let Some(output) = token_count(usage, "completion_tokens") {
+                        self.input_tokens = input;
+                        self.output_tokens = output;
+                    }
+                }
+            }
+        }
+        status.map_err(|_| Error::TooLarge)
+    }
+}

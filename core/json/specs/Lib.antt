@@ -1,0 +1,12 @@
+from Prim.Native.Nat use ℕ, ◌-◌
+from native.Bool use eqb, leb
+from std.Bool use Bool, cond, ◌&&◌, ◌||◌
+
+abbrev pub space : ℕ → Bool
+space b = eqb b 32 || eqb b 9 || eqb b 10 || eqb b 13
+
+abbrev pub hex : ℕ → ℕ
+hex b =
+  cond (leb 48 b && leb b 57) (b - 48)
+    (cond (leb 65 b && leb b 70) (b - 55)
+      (cond (leb 97 b && leb b 102) (b - 87) 16))

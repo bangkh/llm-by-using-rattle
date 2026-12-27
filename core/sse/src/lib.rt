@@ -72,6 +72,16 @@ impl Sse {
 
     // Appends finished events to out. Returns how many events were dropped for size.
     pub fn push(&mut self, chunk: &[u8], out: &mut Vec<Vec<u8>>) -> usize {
+        self.consume(chunk, out, false)
+    }
+
+    // A live transfer must abort on overflow even if the provider never sends LF.
+    // Keep preceding events in order. Discard the stream after an error.
+    pub fn push_checked(&mut self, chunk: &[u8], out: &mut Vec<Vec<u8>>) -> Result<(), ()> {
+        if self.consume(chunk, out, true) == 0 { Ok(()) } else { Err(()) }
+    }
+
+    fn consume(&mut self, chunk: &[u8], out: &mut Vec<Vec<u8>>, stop: bool) -> usize {
         let mut dropped = 0;
         for &b in chunk {
             if b == 10 {
@@ -82,10 +92,12 @@ impl Sse {
                     dropped += self.end_line(out);
                 }
                 self.line.clear();
+                if stop && self.long_event { return 1; }
             } else if !self.long_line {
                 if self.line.len() < MAX_LINE {
                     self.line.push(b);
                 } else {
+                    if stop { return 1; }
                     self.long_line = true;
                     self.line.clear();
                 }

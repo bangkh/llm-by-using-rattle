@@ -1,0 +1,68 @@
+#![targets("x86_64-linux")]
+
+const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+// 64 is outside the alphabet. Only the final quartet may contain '='.
+#[total]
+pub fn digit(b: u8) -> u8
+    ensures { result ≡ specs.digit b }
+    ensures bound { result ≤ 64 }
+{
+    if b >= 65 && b <= 90 { b - 65 }
+    else if b >= 97 && b <= 122 { b - 71 }
+    else if b >= 48 && b <= 57 { b + 4 }
+    else if b == 43 { 62 }
+    else if b == 47 { 63 }
+    else { 64 }
+}
+
+pub fn encode(bytes: &[u8]) -> Vec<u8>
+    ensures size { length result ≡ specs.encoded_size (length bytes.now) }
+{
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        let left = bytes.len() - i;
+        let a = bytes[i];
+        let b = if left > 1 { bytes[i + 1] } else { 0 };
+        let c = if left > 2 { bytes[i + 2] } else { 0 };
+        out.push(ALPHABET[(a >> 2) as usize]);
+        out.push(ALPHABET[(((a & 3) << 4) | (b >> 4)) as usize]);
+        out.push(if left > 1 { ALPHABET[(((b & 15) << 2) | (c >> 6)) as usize] } else { 61 });
+        out.push(if left > 2 { ALPHABET[(c & 63) as usize] } else { 61 });
+        if left <= 3 { break; }
+        i += 3;
+    }
+    out
+}
+
+pub fn decode(text: &[u8]) -> Result<Vec<u8>, ()>
+    ensures bound { (xs : List ℕ) → result ≡ Ok xs → length xs ≤ length text.now }
+{
+    if text.len() % 4 != 0 { return Err(()); }
+    let mut out = Vec::new();
+    let mut i = 0;
+    while text.len() - i >= 4 {
+        let a = digit(text[i]);
+        let b = digit(text[i + 1]);
+        let c = digit(text[i + 2]);
+        let d = digit(text[i + 3]);
+        if a == 64 || b == 64 { return Err(()); }
+        out.push((a << 2) | (b >> 4));
+        let last = text.len() - i == 4;
+        if c == 64 {
+            if !last || text[i + 2] != 61 || text[i + 3] != 61 || b & 15 != 0 {
+                return Err(());
+            }
+            return Ok(out);
+        }
+        out.push(((b & 15) << 4) | (c >> 2));
+        if d == 64 {
+            if !last || text[i + 3] != 61 || c & 3 != 0 { return Err(()); }
+            return Ok(out);
+        }
+        out.push(((c & 3) << 6) | d);
+        i += 4;
+    }
+    Ok(out)
+}

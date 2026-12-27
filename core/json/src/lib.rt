@@ -1,0 +1,256 @@
+#![targets("x86_64-linux")]
+
+pub const MAX_INPUT: usize = 1048576;
+pub const MAX_DEPTH: usize = 32;
+
+// Keep number tokens exact. Objects preserve order; lookup uses the last key.
+#[derive(Drop)]
+#[derive(Clone)]
+pub enum Value {
+    Null,
+    Bool(bool),
+    Number(String),
+    Text(String),
+    Array(Vec<Value>),
+    Object(Vec<(String, Value)>),
+}
+
+#[total]
+fn space(b: u8) -> bool
+    ensures { result ≡ specs.space b }
+{
+    b == 32 || b == 9 || b == 10 || b == 13
+}
+
+#[total]
+fn hex(b: u8) -> u32
+    ensures { result ≡ specs.hex b }
+    ensures bound { result ≤ 16 }
+{
+    if b >= 48 && b <= 57 { (b - 48) as u32 }
+    else if b >= 65 && b <= 70 { (b - 55) as u32 }
+    else if b >= 97 && b <= 102 { (b - 87) as u32 }
+    else { 16 }
+}
+
+fn skip(s: &[u8], i: &mut usize) {
+    while *i < s.len() && space(s[*i]) { *i += 1; }
+}
+
+fn eat(s: &[u8], i: &mut usize, b: u8) -> bool {
+    if *i >= s.len() || s[*i] != b { return false; }
+    *i += 1;
+    true
+}
+
+fn unit(s: &[u8], i: &mut usize) -> Result<u32, ()> {
+    let mut code = 0;
+    for _ in 0..4 {
+        if *i >= s.len() { return Err(()); }
+        let d = hex(s[*i]);
+        if d == 16 { return Err(()); }
+        code = code * 16 + d;
+        *i += 1;
+    }
+    Ok(code)
+}
+
+fn string(s: &[u8], i: &mut usize) -> Result<String, ()> {
+    if !eat(s, i, b'"') { return Err(()); }
+    let mut out = String::new();
+    while *i < s.len() {
+        let start = *i;
+        while *i < s.len() && s[*i] >= 32 && s[*i] != b'"' && s[*i] != b'\\' {
+            *i += 1;
+        }
+        let part = std::str::from_utf8(&s[start..*i]).map_err(|_| ())?;
+        out.push_str(part);
+        if eat(s, i, b'"') { return Ok(out); }
+        if !eat(s, i, b'\\') || *i == s.len() { return Err(()); }
+        let b = s[*i];
+        *i += 1;
+        let ch = match b {
+            b'"' => '"',
+            b'\\' => '\\',
+            b'/' => '/',
+            b'b' => '\x08',
+            b'f' => '\x0c',
+            b'n' => '\n',
+            b'r' => '\r',
+            b't' => '\t',
+            b'u' => {
+                let mut code = unit(s, i)?;
+                if code >= 0xd800 && code <= 0xdbff {
+                    if !eat(s, i, b'\\') || !eat(s, i, b'u') { return Err(()); }
+                    let low = unit(s, i)?;
+                    if low < 0xdc00 || low > 0xdfff { return Err(()); }
+                    code = 0x10000 + (code - 0xd800) * 1024 + (low - 0xdc00);
+                }
+                char::from_u32(code).ok_or(())?
+            }
+            _ => return Err(()),
+        };
+        out.push(ch);
+    }
+    Err(())
+}
+
+fn digits(s: &[u8], i: &mut usize) -> bool {
+    let start = *i;
+    while *i < s.len() && s[*i] >= 48 && s[*i] <= 57 { *i += 1; }
+    *i > start
+}
+
+fn number(s: &[u8], i: &mut usize) -> bool {
+    eat(s, i, b'-');
+    if !eat(s, i, b'0') && !digits(s, i) { return false; }
+    if eat(s, i, b'.') && !digits(s, i) { return false; }
+    if eat(s, i, b'e') || eat(s, i, b'E') {
+        if !eat(s, i, b'-') { eat(s, i, b'+'); }
+        return digits(s, i);
+    }
+    true
+}
+
+fn value(s: &[u8], i: &mut usize, depth: usize) -> Result<Value, ()> {
+    skip(s, i);
+    if *i >= s.len() { return Err(()); }
+    if s[*i] == b'"' { return Ok(Value::Text(string(s, i)?)); }
+    if eat(s, i, b'[') {
+        if depth >= MAX_DEPTH { return Err(()); }
+        let mut items = Vec::new();
+        skip(s, i);
+        if !eat(s, i, b']') {
+            loop {
+                items.push(value(s, i, depth + 1)?);
+                skip(s, i);
+                if eat(s, i, b']') { break; }
+                if !eat(s, i, b',') { return Err(()); }
+            }
+        }
+        return Ok(Value::Array(items));
+    }
+    if eat(s, i, b'{') {
+        if depth >= MAX_DEPTH { return Err(()); }
+        let mut items = Vec::new();
+        skip(s, i);
+        if !eat(s, i, b'}') {
+            loop {
+                skip(s, i);
+                let key = string(s, i)?;
+                skip(s, i);
+                if !eat(s, i, b':') { return Err(()); }
+                items.push((key, value(s, i, depth + 1)?));
+                skip(s, i);
+                if eat(s, i, b'}') { break; }
+                if !eat(s, i, b',') { return Err(()); }
+            }
+        }
+        return Ok(Value::Object(items));
+    }
+    if s[*i..].starts_with(b"null") { *i += 4; return Ok(Value::Null); }
+    if s[*i..].starts_with(b"true") { *i += 4; return Ok(Value::Bool(true)); }
+    if s[*i..].starts_with(b"false") { *i += 5; return Ok(Value::Bool(false)); }
+    let start = *i;
+    if !number(s, i) { return Err(()); }
+    let n = std::str::from_utf8(&s[start..*i]).map_err(|_| ())?;
+    Ok(Value::Number(n.to_string()))
+}
+
+pub fn parse(s: &[u8]) -> Result<Value, ()>
+    ensures limit { 1048576 < length s.now → result ≡ Err tt }
+{
+    if s.len() > MAX_INPUT { return Err(()); }
+    let mut i = 0;
+    let v = value(s, &mut i, 0)?;
+    skip(s, &mut i);
+    if i == s.len() { Ok(v) } else { Err(()) }
+}
+
+fn quoted(s: &str, out: &mut Vec<u8>) -> Result<(), ()> {
+    let hex = b"0123456789abcdef";
+    out.push(b'"');
+    for &b in s.as_bytes() {
+        if out.len() >= MAX_INPUT { return Err(()); }
+        if b == 34 || b == 92 {
+            out.push(92);
+            out.push(b);
+        } else if b == 10 || b == 13 || b == 9 || b == 8 || b == 12 {
+            out.push(92);
+            out.push(match b { 10 => b'n', 13 => b'r', 9 => b't', 8 => b'b', _ => b'f' });
+        } else if b < 32 {
+            out.extend_from_slice(b"\\u00");
+            out.push(hex[(b / 16) as usize]);
+            out.push(hex[(b % 16) as usize]);
+        } else {
+            out.push(b);
+        }
+    }
+    out.push(b'"');
+    Ok(())
+}
+
+fn write(v: &Value, out: &mut Vec<u8>, depth: usize) -> Result<(), ()> {
+    if out.len() >= MAX_INPUT { return Err(()); }
+    match v {
+        Value::Null => out.extend_from_slice(b"null"),
+        Value::Bool(b) => {
+            if *b { out.extend_from_slice(b"true"); }
+            else { out.extend_from_slice(b"false"); }
+        }
+        Value::Number(n) => {
+            let mut i = 0;
+            if n.len() > MAX_INPUT - out.len() || !number(n.as_bytes(), &mut i) || i != n.len() {
+                return Err(());
+            }
+            out.extend_from_slice(n.as_bytes());
+        }
+        Value::Text(s) => quoted(s, out)?,
+        Value::Array(items) => {
+            if depth >= MAX_DEPTH { return Err(()); }
+            out.push(b'[');
+            for i in 0..items.len() {
+                if i > 0 { out.push(b','); }
+                write(&items[i], out, depth + 1)?;
+            }
+            out.push(b']');
+        }
+        Value::Object(items) => {
+            if depth >= MAX_DEPTH { return Err(()); }
+            out.push(b'{');
+            for i in 0..items.len() {
+                if i > 0 { out.push(b','); }
+                quoted(&items[i].0, out)?;
+                out.push(b':');
+                write(&items[i].1, out, depth + 1)?;
+            }
+            out.push(b'}');
+        }
+    }
+    if out.len() <= MAX_INPUT { Ok(()) } else { Err(()) }
+}
+
+pub fn serialize(v: &Value) -> Result<Vec<u8>, ()>
+    ensures limit { (xs : List ℕ) → result ≡ Ok xs → length xs ≤ 1048576 }
+{
+    let mut out = Vec::new();
+    write(v, &mut out, 0)?;
+    Ok(out)
+}
+
+impl Value {
+    pub fn get(&self, key: &str) -> Option<&Value> {
+        if let Value::Object(items) = self {
+            let mut i = items.len();
+            while i > 0 {
+                i -= 1;
+                if items[i].0.as_str() == key { return Some(&items[i].1); }
+            }
+        }
+        None
+    }
+
+    pub fn text(&self) -> Option<&str> {
+        if let Value::Text(s) = self { Some(s.as_str()) } else { None }
+    }
+}

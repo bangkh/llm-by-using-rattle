@@ -1,0 +1,6 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+rattle_library(
+    name = "provider",
+    deps = ["@rattle//library/std", "//base64", "//json", "//sse"],
+)

@@ -1,0 +1,13 @@
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌
+from native.Bool use eqb, leb
+from std.Bool use cond, ◌&&◌
+
+abbrev pub digit : ℕ → ℕ
+digit b =
+  cond (leb 65 b && leb b 90) (b - 65)
+    (cond (leb 97 b && leb b 122) (b - 71)
+      (cond (leb 48 b && leb b 57) (b + 4)
+        (cond (eqb b 43) 62 (cond (eqb b 47) 63 64))))
+
+abbrev pub encoded_size : ℕ → ℕ
+encoded_size n = 4 * ((n + 2) / 3)
