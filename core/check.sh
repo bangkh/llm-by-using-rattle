@@ -64,8 +64,20 @@ case ${1:-host} in
       echo 'Missing bootstrapped Rattle compiler' >&2
       exit 1
     fi
-    bazel --batch --output_user_root="$LAB/bazel-root" --output_base="$work/bazel-out-base" \
-      --host_jvm_args="-Djava.io.tmpdir=$TMPDIR" build "${args[@]}" //lines //base64 //json //sse //provider //session //router //budget //store
+    # The disk cache keeps the checked logic and library proofs between runs and modules.
+    args+=(--disk_cache="$LAB/bazel-disk")
+    start=(bazel --batch --output_user_root="$LAB/bazel-root" --output_base="$work/bazel-out-base"
+      --host_jvm_args="-Djava.io.tmpdir=$TMPDIR")
+    if [[ $1 == full ]]; then
+      # A trial of each module lists its open goals. It gives no verdict, so a failure here is only recorded.
+      mkdir -p "$LAB/logs/goals"
+      for name in "${modules[@]}"; do
+        code=0
+        "${start[@]}" run "${args[@]}" "//$name:$name.dev" > "$LAB/logs/goals/$name.log" 2>&1 || code=$?
+        echo "GOALS $name exit=$code open=$(grep -c '^    goal' "$LAB/logs/goals/$name.log" || true)"
+      done
+    fi
+    "${start[@]}" build --keep_going "${args[@]}" "${modules[@]/#///}"
     ;;
   *) echo 'Expected host, conformance, build, analyze or full' >&2; exit 2 ;;
 esac

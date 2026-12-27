@@ -37,7 +37,7 @@ case ${1:-check} in
     ln -s "$RATTLE_SRC" "$work/module/upstream"
     root=$PWD
     cd "$work/module"
-    args=(--repository_cache="$LAB/bazel-repos/v1")
+    args=(--repository_cache="$LAB/bazel-repos/v1" --disk_cache="$LAB/bazel-disk")
     if [[ $1 == analyze ]]; then
       args+=(--nobuild)
     elif [[ ! -x $RATTLE_SRC/rattle/build/rattle ]]; then

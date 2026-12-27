@@ -1,8 +1,9 @@
 {
+  "spend_limit": 5000000,
   "models": [
-    { "id": "flash-lite", "label": "Gemini 3.1 Flash Lite", "endpoint": "openrouter", "provider_model": "google/gemini-3.1-flash-lite", "tags": ["chat"], "context_window": 32000, "enabled": true },
-    { "id": "gpt-mini", "label": "GPT-5 Mini", "endpoint": "openrouter", "provider_model": "openai/gpt-5-mini", "tags": ["writing"], "context_window": 32000, "enabled": true },
-    { "id": "sonnet", "label": "Claude Sonnet 4.6", "endpoint": "openrouter", "provider_model": "anthropic/claude-sonnet-4.6", "tags": ["coding", "analysis"], "context_window": 32000, "enabled": true },
+    { "id": "flash-lite", "label": "Gemini 3.1 Flash Lite", "endpoint": "openrouter", "provider_model": "google/gemini-3.1-flash-lite", "tags": ["chat"], "context_window": 32000, "price": { "input": 250000, "output": 1500000 }, "enabled": true },
+    { "id": "gpt-mini", "label": "GPT-5 Mini", "endpoint": "openrouter", "provider_model": "openai/gpt-5-mini", "tags": ["writing"], "context_window": 32000, "price": { "input": 250000, "output": 2000000 }, "enabled": true },
+    { "id": "sonnet", "label": "Claude Sonnet 4.6", "endpoint": "openrouter", "provider_model": "anthropic/claude-sonnet-4.6", "tags": ["coding", "analysis"], "context_window": 32000, "price": { "input": 3000000, "output": 15000000 }, "enabled": true },
     { "id": "local", "label": "Ollama (local)", "endpoint": "ollama", "provider_model": "qwen2.5:7b", "tags": [], "context_window": 8000, "enabled": false }
   ]
 }

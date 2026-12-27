@@ -32,5 +32,5 @@ echo "EXIT=$boot" >> ~/bootstrap.log
 } > ~/verify.log 2>&1
 if [[ -z ${NO_SHUTDOWN:-} ]]; then
   sync
-  sudo shutdown -h now
+  sudo shutdown -h +5 # time to copy the logs
 fi
