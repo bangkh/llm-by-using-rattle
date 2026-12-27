@@ -55,7 +55,8 @@ export class LineReader {
 }
 
 export function encodeLine(msg: unknown): string {
-  const s = JSON.stringify(msg);
+  // Repair lone surrogates (e.g. from slicing text at a fixed length) so the peer never refuses the line.
+  const s = JSON.stringify(msg, (_k, v) => typeof v === "string" ? v.toWellFormed() : v);
   if (Buffer.byteLength(s) > MAX_LINE) throw new RangeError("Message exceeds line limit");
   return s + "\n";
 }

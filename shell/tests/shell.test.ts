@@ -38,6 +38,8 @@ test("LineReader gives null for non-UTF-8; encodeLine allows MAX_LINE bytes befo
   assert.throws(() => encodeLine(fits + "x"), RangeError);
   assert.throws(() => parseJson('"\\ud800"'), SyntaxError);
   assert.equal(parseJson('"\\ud83e\\udd80"'), "🦀");
+  // A string cut inside a surrogate pair still encodes to a line the peer accepts.
+  assert.deepEqual(parseJson(encodeLine({ t: "error", message: "🦀".slice(0, 1) })), { t: "error", message: "\ufffd" });
 });
 
 test("safePath stays inside the web root", () => {
