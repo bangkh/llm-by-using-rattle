@@ -295,12 +295,14 @@ impl Core {
 
     fn finish(&mut self, i: usize, code: Option<&str>, abort: bool) -> io::Result<()> {
         let t = self.pending.remove(i);
-        // Charge: quoted usage when done; nothing when the provider refused or was unreachable; else the whole hold.
-        let refused = code.is_some_and(|c| c == "provider_unreachable" || c.starts_with("provider_http_"));
+        // Charge fails closed: nothing only when the provider answered with a non-200 status; the quoted
+        // usage when done with usage; else (no usage, cancel, http_fail, stream error) the whole hold.
+        let refused = t.status != 0 && t.status != 200;
+        let usage = (t.reply.input_tokens, t.reply.output_tokens);
         let charge = match code {
-            None => budget::quote(clamp32(t.reply.input_tokens), clamp32(t.reply.output_tokens), t.price.0, t.price.1),
-            Some(_) if refused => 0,
-            Some(_) => t.hold,
+            _ if refused => 0,
+            None if usage != (0, 0) => budget::quote(clamp32(usage.0), clamp32(usage.1), t.price.0, t.price.1),
+            _ => t.hold,
         };
         self.held -= t.hold;
         if t.hold > 0 || charge > 0 { self.record(obj!("settle"=>text(&t.req), "micro"=>micro(charge)))?; }

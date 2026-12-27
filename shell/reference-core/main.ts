@@ -59,8 +59,8 @@ function apply(r: any) {
   if (r.k === "conv") { convs.set(r.conv, { conv: r.conv, title: r.title, seq: ++seq, messages: [], deleted: false }); convCounter = Math.max(convCounter, Number(r.conv.slice(1)) || 0); }
   else if (r.k === "msg") { const c = convs.get(r.conv); if (c) { c.messages.push(r.msg); c.seq = ++seq; } }
   else if (r.k === "del") { const c = convs.get(r.conv); if (c) c.deleted = true; }
-  else if (r.k === "hold") openHolds.set(r.req, r.micro);
-  else if (r.k === "settle") { openHolds.delete(r.req); spent += r.micro; }
+  else if (r.k === "hold" && micro(r.micro)) openHolds.set(r.req, r.micro);
+  else if (r.k === "settle" && micro(r.micro)) { openHolds.delete(r.req); spent += r.micro; }
 }
 if (existsSync(logPath)) {
   const raw = readFileSync(logPath);
@@ -78,7 +78,7 @@ for (const [req, m] of [...openHolds]) record({ k: "settle", req, micro: m });
 // ---- budget (same rules as core/budget) ----
 function quote(input: number, output: number, price?: Price): number {
   if (!price) return 0;
-  const cap = (n: number) => BigInt(Math.min(n, 0xffffffff));
+  const cap = (n: number) => BigInt(Math.max(0, Math.min(n, 0xffffffff)));
   const total = cap(input) * BigInt(price.input) + cap(output) * BigInt(price.output);
   return Number((total + 999_999n) / 1_000_000n);
 }
@@ -137,9 +137,11 @@ let reqCounter = 0;
 function finish(r: Req, how: "done" | "error", code = "", message = "") {
   if (r.finished) return;
   r.finished = true;
-  // Charge: the quoted usage when done; nothing when the provider refused or was unreachable; else the whole hold.
-  const refused = code === "provider_unreachable" || code.startsWith("provider_http_");
-  const charge = how === "done" ? quote(r.usage.input_tokens, r.usage.output_tokens, r.price) : refused ? 0 : r.hold;
+  // Charge fails closed: nothing only when the provider answered with a non-200 status; the quoted
+  // usage when done with usage; else (no usage, cancel, http_fail, stream error) the whole hold.
+  const refused = r.status !== 0 && r.status !== 200;
+  const usage = r.usage.input_tokens > 0 || r.usage.output_tokens > 0;
+  const charge = refused ? 0 : how === "done" && usage ? quote(r.usage.input_tokens, r.usage.output_tokens, r.price) : r.hold;
   held -= r.hold;
   if (r.hold > 0 || charge > 0) record({ k: "settle", req: r.req, micro: charge });
   // Every early end (limit, stream error, cancel) stops the transfer too, not just the parsing.
@@ -264,7 +266,7 @@ function sseDispatch(r: Req) {
     out({ t: "delta", id: r.id, model: r.model, text: piece });
   }
   const u = ev?.usage;
-  if (u && Number.isSafeInteger(u.prompt_tokens) && Number.isSafeInteger(u.completion_tokens)) {
+  if (u && micro(u.prompt_tokens) && micro(u.completion_tokens)) { // non-negative safe integers, as core/provider
     r.usage = { input_tokens: u.prompt_tokens, output_tokens: u.completion_tokens };
   }
 }

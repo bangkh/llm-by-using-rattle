@@ -435,20 +435,32 @@ test("spending cap: a second open hold is refused, free models still run, done s
   await core.close();
 });
 
-test("spending cap: refused or unreachable providers charge nothing; cancel after 200 charges the hold", async () => {
-  const { core } = await pricedCore();
-  let r = await chat(core, "u1", ["p"]);
-  feed(core, r.reqs[0].req, Buffer.from("no"), 2, 500);
-  await core.until(m => m.t === "error" && m.id === "u1");
-  r = await chat(core, "u2", ["p"]);
-  core.send({ t: "http_fail", req: r.reqs[0].req, reason: "connect" });
-  await core.until(m => m.t === "error" && m.id === "u2");
-  r = await chat(core, "u3", ["p"]);
-  core.send({ t: "http_head", req: r.reqs[0].req, status: 200, headers: [] });
-  core.send({ t: "cancel", id: "u3" });
-  await core.until(m => m.t === "error" && m.id === "u3");
-  assert.equal(await refused(core, "u4"), true, "the cancelled request was charged its hold");
-  await core.close();
+test("spending cap fails closed: only a non-200 answer is free; no usage, http_fail and cancel charge the hold", async () => {
+  const sse = (text: string) => Buffer.from(text);
+  const NO_USAGE = sse("data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\ndata: [DONE]\n\n");
+  const NEGATIVE = sse('data: {"choices":[{"delta":{"content":"hi"}}],"usage":{"prompt_tokens":-5,"completion_tokens":-5}}\n\ndata: [DONE]\n\n');
+  const cases: [string, (core: CoreDriver, req: string) => void, boolean][] = [
+    ["status 500", (core, req) => feed(core, req, sse("no"), 2, 500), false],
+    ["http_fail before any head", (core, req) => core.send({ t: "http_fail", req, reason: "timeout" }), true],
+    ["http_fail after status 200", (core, req) => {
+      core.send({ t: "http_head", req, status: 200, headers: [] });
+      core.send({ t: "http_fail", req, reason: "reset" });
+    }, true],
+    ["done without usage", (core, req) => feed(core, req, NO_USAGE, 64), true],
+    ["done with negative usage", (core, req) => feed(core, req, NEGATIVE, 64), true],
+    ["cancel after status 200", (core, req) => {
+      core.send({ t: "http_head", req, status: 200, headers: [] });
+      core.send({ t: "cancel", id: "u1" });
+    }, true],
+  ];
+  for (const [name, end, charged] of cases) {
+    const { core } = await pricedCore();
+    const r = await chat(core, "u1", ["p"]);
+    end(core, r.reqs[0].req);
+    await core.until(m => (m.t === "done" || m.t === "error") && m.id === "u1");
+    assert.equal(await refused(core, "u2"), charged, name);
+    await core.close();
+  }
 });
 
 test("spending cap: a request open at shutdown is charged its hold after restart", async () => {
