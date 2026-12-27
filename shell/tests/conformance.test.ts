@@ -304,3 +304,54 @@ test("many tiny data lines are parsed in linear time", async () => {
   assert.equal(seen.at(-1).t, "done");
   await core.close();
 });
+
+// Limits count UTF-8 bytes, not UTF-16 units. Cases from Codex's cross-check of core/sse.
+async function runSse(body: Buffer) {
+  const { core } = await started();
+  const { reqs } = await chat(core, "u1", ["a"]);
+  feed(core, reqs[0].req, body, 512 * 1024);
+  const seen = await core.until(m => m.t === "done" || m.t === "error", 10_000);
+  await assertQuiet(core);
+  await core.close();
+  return { seen, req: reqs[0].req };
+}
+async function assertLimit(body: Buffer, over: boolean) {
+  const { seen, req } = await runSse(body);
+  const end = seen.at(-1);
+  if (over) {
+    assert.equal(end.code, "response_too_large", JSON.stringify(end));
+    assert.ok(seen.some(m => m.t === "http_abort" && m.req === req), "limit must also stop the transfer");
+  } else {
+    assert.equal(end.t, "done", JSON.stringify(end));
+  }
+}
+
+test("SSE line limit is 65,536 bytes before LF, counted in UTF-8 and including CR", async () => {
+  const korean = "data: " + "가".repeat(21_843); // 65,535 B
+  const emoji = "data: " + "🦀".repeat(16_382); // 65,534 B
+  const cases: [string, boolean][] = [
+    [korean, false], [korean + "x", false], [korean + "xx", true],
+    [emoji + "x", false], [emoji + "xx", false], [emoji + "xxx", true],
+    [korean + "\r", false], [korean + "x\r", true],
+  ];
+  for (const [line, over] of cases) {
+    await assertLimit(Buffer.from(line + "\n\n" + BASIC.toString("utf8")), over);
+  }
+});
+
+test("SSE event limit is 1 MiB of joined data, with LF only between values", async () => {
+  const usage = '{"usage":{"prompt_tokens":1,"completion_tokens":2}}';
+  // 16 values of 65,529 B + 16 joining LFs + the last value = 1,048,480 + n bytes.
+  for (const [n, over] of [[95, false], [96, false], [97, true]] as const) {
+    const lines = Array(16).fill("data: " + " ".repeat(65_529));
+    lines.push("data: " + usage.padEnd(n, " "));
+    await assertLimit(Buffer.from(lines.join("\n") + "\n\n" + BASIC.toString("utf8")), over);
+  }
+});
+
+test("answer limit is 4 MiB of UTF-8 text; one more byte aborts", async () => {
+  const delta = (s: string) => `data: ${JSON.stringify({ choices: [{ delta: { content: s } }] })}\n\n`;
+  const full = delta("🦀".repeat(8192)).repeat(128); // 128 x 32,768 B = 4 MiB
+  await assertLimit(Buffer.from(full + "data: [DONE]\n\n"), false);
+  await assertLimit(Buffer.from(full + delta("x") + "data: [DONE]\n\n"), true);
+});

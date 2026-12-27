@@ -197,7 +197,7 @@ function sseFeed(r: Req, text: string) {
     if (line === "") { sseDispatch(r); }
     else if (line.startsWith("data:")) {
       const value = line.slice(line[5] === " " ? 6 : 5);
-      r.dataSize += Buffer.byteLength(value) + 1;
+      r.dataSize += Buffer.byteLength(value) + (r.data.length > 0 ? 1 : 0); // LF joins values, as core/sse
       if (r.dataSize > MAX_SSE_EVENT) { finish(r, "error", "response_too_large", "event exceeds 1 MiB"); return; }
       r.data.push(value);
     }
