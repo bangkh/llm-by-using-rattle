@@ -9,6 +9,7 @@ import { check, overrideBase, perform, MAX_RESPONSE_BYTES, type Endpoints } from
 import { safePath, createShellServer } from "../src/server.ts";
 import { Core, MAX_FORCED_BYTES } from "../src/core.ts";
 import { FIXTURES, coreCommand, tempData } from "./core-driver.ts";
+import { categorize } from "../reference-core/router.ts";
 
 const BASIC = readFileSync(resolve(FIXTURES, "sse/basic.sse"));
 
@@ -40,6 +41,15 @@ test("LineReader gives null for non-UTF-8; encodeLine allows MAX_LINE bytes befo
   assert.equal(parseJson('"\\ud83e\\udd80"'), "🦀");
   // A string cut inside a surrogate pair still encodes to a line the peer accepts.
   assert.deepEqual(parseJson(encodeLine({ t: "error", message: "🦀".slice(0, 1) })), { t: "error", message: "\ufffd" });
+});
+
+test("reference router agrees with fixtures/router.tsv (core/tests/state.rs reads it too)", () => {
+  const rows = readFileSync(resolve(FIXTURES, "router.tsv"), "utf8").split("\n").filter(Boolean);
+  assert.ok(rows.length >= 30);
+  for (const row of rows) {
+    const [text, want] = row.split("\t");
+    assert.equal(categorize(text), want, JSON.stringify(text));
+  }
 });
 
 test("safePath stays inside the web root", () => {

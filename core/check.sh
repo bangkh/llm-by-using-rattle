@@ -20,22 +20,24 @@ export USE_BAZEL_VERSION=9.3.1
 work=$(mktemp -d "$TMPDIR/llm-core.XXXXXXXX")
 trap 'rm -r -- "$work"' EXIT
 export LLM_TMP=$work ANTT_CACHE_DIR=$work/antt-cache
-modules=(lines base64 json sse provider)
+modules=(lines base64 json sse provider router budget store)
 
 case ${1:-host} in
   host|conformance)
     echo 'Local rustc build, contracts excluded. No Rattle verdict.'
     flags=(--edition=2024 -C overflow-checks=yes -C debug-assertions=yes -A dead_code -L "$work")
     for name in "${modules[@]}"; do
-      sed -E '/^#!\[targets/d; /^#\[total\]$/d; /^#\[derive\(Drop\)\]$/d; /^    ensures /d' \
+      sed -E '/^#!\[targets/d; /^#\[total\]$/d; /^#\[derive\(Drop\)\]$/d; /^    ensures /d; /^    requires /d' \
         "$name/src/lib.rt" > "$work/$name.rs"
       rustc "${flags[@]}" --crate-type lib "$work/$name.rs" --out-dir "$work"
       flags+=(--extern "$name=$work/lib$name.rlib")
     done
     if [[ ${1:-host} == host ]]; then
-      cp tests/host.rs "$work/main.rs"
-      rustc "${flags[@]}" --test "$work/main.rs" -o "$work/host"
-      "$work/host"
+      for t in host state; do
+        cp "tests/$t.rs" "$work/main.rs"
+        rustc "${flags[@]}" --test "$work/main.rs" -o "$work/$t"
+        "$work/$t"
+      done
     else
       cp tests/driver.rs "$work/main.rs"
       rustc "${flags[@]}" "$work/main.rs" -o "$work/core"
@@ -56,7 +58,7 @@ case ${1:-host} in
       exit 1
     fi
     bazel --batch --output_user_root="$LAB/bazel-root" --output_base="$work/bazel-out-base" \
-      --host_jvm_args="-Djava.io.tmpdir=$TMPDIR" build "${args[@]}" //lines //base64 //json //sse //provider
+      --host_jvm_args="-Djava.io.tmpdir=$TMPDIR" build "${args[@]}" //lines //base64 //json //sse //provider //router //budget //store
     ;;
   *) echo 'Expected host, conformance, analyze or full' >&2; exit 2 ;;
 esac

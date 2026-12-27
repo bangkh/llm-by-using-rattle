@@ -1,12 +1,15 @@
 // Reference core: the behavior the Rattle core must match (docs/core-protocol.md).
 // It is a test oracle and a stand-in until the Rattle core runs. Keep it simple and close to the spec.
 // Usage: node main.ts --data <dir> --models <models.json>
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, truncateSync } from "node:fs";
 import { resolve } from "node:path";
 import { LineReader, decodeUtf8, encodeLine, parseJson } from "../src/jsonl.ts";
 import { MAX_RAW_CHUNK, PROTOCOL_VERSION } from "../src/protocol.ts";
+import { categorize } from "./router.ts";
 
-type Model = { id: string; label: string; endpoint: string; provider_model: string; tags: string[]; context_window: number; enabled: boolean };
+// price: micro-USD per 1,000,000 tokens (absent = free). See core/budget.
+type Price = { input: number; output: number };
+type Model = { id: string; label: string; endpoint: string; provider_model: string; tags: string[]; context_window: number; enabled: boolean; price?: Price };
 type Msg = { role: "user" | "assistant"; text: string; model?: string; primary?: boolean; partial?: boolean };
 type Conv = { conv: string; title: string; seq: number; messages: Msg[]; deleted: boolean };
 type Req = {
@@ -15,6 +18,7 @@ type Req = {
   // Each event is UTF-8 decoded on dispatch; an invalid one is skipped, like an unparsable one.
   buf: string; data: string[]; dataSize: number; text: string; textBytes: number; errBody: string;
   sent: boolean; ended: boolean; // http_request went out; the shell reported end or failure
+  price?: Price; hold: number; // micro-USD reserved for this request
   usage: { input_tokens: number; output_tokens: number };
 };
 
@@ -31,7 +35,16 @@ const SYSTEM = "You are a helpful assistant. Answer in the user's language.";
 const args = process.argv.slice(2);
 const arg = (name: string) => { const i = args.indexOf(name); if (i < 0 || !args[i + 1]) throw new Error(`missing ${name}`); return args[i + 1]; };
 const dataDir = arg("--data");
-const models: Model[] = JSON.parse(readFileSync(arg("--models"), "utf8")).models.filter((m: Model) => m.enabled);
+const config = JSON.parse(readFileSync(arg("--models"), "utf8"));
+const models: Model[] = config.models.filter((m: Model) => m.enabled);
+const MAX_PRICE = 1_000_000_000;
+const micro = (n: unknown, max = Number.MAX_SAFE_INTEGER) => Number.isSafeInteger(n) && (n as number) >= 0 && (n as number) <= max;
+for (const m of models) {
+  if (m.price !== undefined && !(micro(m.price?.input, MAX_PRICE) && micro(m.price?.output, MAX_PRICE))) throw new Error(`bad price for ${m.id}`);
+}
+// Total micro-USD this data folder may spend. Absent: no cap.
+const spendLimit: number | null = config.spend_limit ?? null;
+if (spendLimit !== null && !micro(spendLimit)) throw new Error("bad spend_limit");
 mkdirSync(dataDir, { recursive: true });
 const logPath = resolve(dataDir, "reference-log.jsonl");
 
@@ -39,18 +52,38 @@ const logPath = resolve(dataDir, "reference-log.jsonl");
 const convs = new Map<string, Conv>();
 let convCounter = 0;
 let seq = 0;
+let spent = 0; // settled micro-USD
+let held = 0; // open holds of live requests
+const openHolds = new Map<string, number>(); // holds read from the log without a settle
 function apply(r: any) {
   if (r.k === "conv") { convs.set(r.conv, { conv: r.conv, title: r.title, seq: ++seq, messages: [], deleted: false }); convCounter = Math.max(convCounter, Number(r.conv.slice(1)) || 0); }
   else if (r.k === "msg") { const c = convs.get(r.conv); if (c) { c.messages.push(r.msg); c.seq = ++seq; } }
   else if (r.k === "del") { const c = convs.get(r.conv); if (c) c.deleted = true; }
+  else if (r.k === "hold") openHolds.set(r.req, r.micro);
+  else if (r.k === "settle") { openHolds.delete(r.req); spent += r.micro; }
 }
 if (existsSync(logPath)) {
-  for (const line of readFileSync(logPath, "utf8").split("\n")) {
+  const raw = readFileSync(logPath);
+  // A torn last record would swallow the next append: cut the log back to its last newline.
+  if (raw.length && raw[raw.length - 1] !== 10) truncateSync(logPath, raw.lastIndexOf(10) + 1);
+  for (const line of raw.toString("utf8").split("\n")) {
     if (!line) continue;
     try { apply(JSON.parse(line)); } catch { /* torn last record: skip */ }
   }
 }
 function record(r: object) { appendFileSync(logPath, JSON.stringify(r) + "\n"); apply(r); }
+// A request still open when the core stopped may have been billed: charge its whole hold.
+for (const [req, m] of [...openHolds]) record({ k: "settle", req, micro: m });
+
+// ---- budget (same rules as core/budget) ----
+function quote(input: number, output: number, price?: Price): number {
+  if (!price) return 0;
+  const cap = (n: number) => BigInt(Math.min(n, 0xffffffff));
+  const total = cap(input) * BigInt(price.input) + cap(output) * BigInt(price.output);
+  return Number((total + 999_999n) / 1_000_000n);
+}
+// A free request always runs, even after an overrun.
+const reserve = (cost: number) => spendLimit === null || cost === 0 || (spent + held <= spendLimit && cost <= spendLimit - spent - held);
 
 // ---- output ----
 function out(m: object) {
@@ -76,15 +109,6 @@ function fit<T>(list: T[]): { items: T[]; truncated: boolean } {
 function err(code: string, message: string, extra: object = {}) { out({ t: "error", ...extra, code, message }); }
 
 // ---- router ----
-const RULES: [string, RegExp][] = [
-  ["coding", /```|\b(function|class|def|import|error|exception|bug|stack ?trace|compile|regex|sql)\b|코드|함수|에러|오류|버그|컴파일|디버그|프로그래밍/i],
-  ["writing", /작성|써 ?줘|글을|요약|번역|이메일|메일|문장|교정|보고서|자기소개/],
-  ["analysis", /분석|비교|장단점|왜|원인|추론|계산|증명|전략/],
-];
-export function categorize(text: string) {
-  for (const [cat, re] of RULES) if (re.test(text)) return cat;
-  return "chat";
-}
 function choose(category: string): Model | undefined {
   return models.find(m => m.tags.includes(category)) ?? models.find(m => m.tags.includes("chat")) ?? models[0];
 }
@@ -113,6 +137,11 @@ let reqCounter = 0;
 function finish(r: Req, how: "done" | "error", code = "", message = "") {
   if (r.finished) return;
   r.finished = true;
+  // Charge: the quoted usage when done; nothing when the provider refused or was unreachable; else the whole hold.
+  const refused = code === "provider_unreachable" || code.startsWith("provider_http_");
+  const charge = how === "done" ? quote(r.usage.input_tokens, r.usage.output_tokens, r.price) : refused ? 0 : r.hold;
+  held -= r.hold;
+  if (r.hold > 0 || charge > 0) record({ k: "settle", req: r.req, micro: charge });
   // Every early end (limit, stream error, cancel) stops the transfer too, not just the parsing.
   if (how === "error" && r.sent && !r.ended) out({ t: "http_abort", req: r.req });
   const chat = chats.get(r.id);
@@ -167,7 +196,8 @@ function onChat(m: any) {
   const planned = picked.map((model, i) => {
     const req = `r${++reqCounter}`;
     const r: Req = { req, id, model: model.id, primary: i === 0, status: 0, finished: false,
-      buf: "", data: [], dataSize: 0, text: "", textBytes: 0, errBody: "", sent: false, ended: false, usage: { input_tokens: 0, output_tokens: 0 } };
+      buf: "", data: [], dataSize: 0, text: "", textBytes: 0, errBody: "", sent: false, ended: false, usage: { input_tokens: 0, output_tokens: 0 },
+      price: model.price, hold: 0 };
     reqs.set(req, r);
     chat.reqs.push(req);
     return { model, r };
@@ -176,10 +206,18 @@ function onChat(m: any) {
     const req = r.req;
     const messages = context({ ...conv!, messages: history }, text, model);
     if (!messages) return finish(r, "error", "context_too_long", "message does not fit the model context");
+    const cost = quote(messages.reduce((n, x) => n + tokens(x.content), 0), MAX_OUTPUT_TOKENS, model.price);
+    if (!reserve(cost)) return finish(r, "error", "budget_exceeded", "spending limit reached");
+    r.hold = cost;
+    held += cost;
+    if (cost > 0) record({ k: "hold", req, micro: cost });
     const body = { model: model.provider_model, messages, stream: true, max_tokens: MAX_OUTPUT_TOKENS, stream_options: { include_usage: true } };
+    const request = { t: "http_request", req, endpoint: model.endpoint, method: "POST", path: model.endpoint === "ollama" ? "/v1/chat/completions" : "/api/v1/chat/completions",
+      headers: [["content-type", "application/json"], ["accept", "text/event-stream"]], body_b64: Buffer.from(JSON.stringify(body)).toString("base64") };
+    // Too large for one line: end this model instead of leaving it open. Nothing was sent, so release the hold.
+    try { encodeLine(request); } catch { held -= r.hold; if (r.hold > 0) record({ k: "settle", req, micro: 0 }); r.hold = 0; return finish(r, "error", "message_too_large", "request exceeds line limit"); }
     r.sent = true;
-    out({ t: "http_request", req, endpoint: model.endpoint, method: "POST", path: model.endpoint === "ollama" ? "/v1/chat/completions" : "/api/v1/chat/completions",
-      headers: [["content-type", "application/json"], ["accept", "text/event-stream"]], body_b64: Buffer.from(JSON.stringify(body)).toString("base64") });
+    out(request);
   });
   if (chat.reqs.length === 0) chats.delete(id);
 }

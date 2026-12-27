@@ -1,0 +1,100 @@
+#![targets("x86_64-linux")]
+
+// Append-only log frames (docs/design.md "데이터 저장").
+// Frame: header length (u32 LE), body length (u32 LE), header, body, Adler-32 of all of the above (u32 LE).
+// The header is a small JSON record; the body holds message text, which may exceed one JSON line.
+
+pub const MAX_HEADER: usize = 1048576;
+pub const MAX_BODY: usize = 4194304;
+
+#[derive(Drop)]
+pub enum Frame {
+    // Byte offsets into the buffer. next is where the following frame starts.
+    Record { header: usize, header_len: usize, body: usize, body_len: usize, next: usize },
+    // pos is at the end of the buffer.
+    End,
+    // The rest is a prefix of a frame, as an interrupted append leaves it. Truncate here and go on.
+    Torn,
+    // A complete frame that fails its checks before the end. Stop; do not write past it.
+    Corrupt,
+}
+
+#[total]
+pub fn adler32(bytes: &[u8]) -> u32 {
+    let mut a: u32 = 1;
+    let mut b: u32 = 0;
+    for &x in bytes {
+        a = (a + x as u32) % 65521;
+        b = (b + a) % 65521;
+    }
+    b * 65536 + a
+}
+
+fn put_u32(out: &mut Vec<u8>, v: u32) {
+    out.push((v % 256) as u8);
+    out.push((v / 256 % 256) as u8);
+    out.push((v / 65536 % 256) as u8);
+    out.push((v / 16777216) as u8);
+}
+
+#[total]
+fn get_u32(buf: &[u8], i: usize) -> u32
+    requires { i + 4 ≤ length buf.now }
+{
+    buf[i] as u32 + buf[i + 1] as u32 * 256 + buf[i + 2] as u32 * 65536 + buf[i + 3] as u32 * 16777216
+}
+
+// None when a part exceeds its limit.
+pub fn encode(header: &[u8], body: &[u8]) -> Option<Vec<u8>> {
+    if header.len() > MAX_HEADER || body.len() > MAX_BODY {
+        return None;
+    }
+    let mut out = Vec::new();
+    put_u32(&mut out, header.len() as u32);
+    put_u32(&mut out, body.len() as u32);
+    out.extend_from_slice(header);
+    out.extend_from_slice(body);
+    let sum = adler32(&out);
+    put_u32(&mut out, sum);
+    Some(out)
+}
+
+fn zeros(buf: &[u8], from: usize) -> bool {
+    let mut i = from;
+    while i < buf.len() {
+        if buf[i] != 0 {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+// Reads the frame at pos. Torn: the rest is shorter than the frame it announces, the rest is all
+// zero bytes (a crash during append can leave a zero-filled tail), or the last frame fails its checksum.
+pub fn decode(buf: &[u8], pos: usize) -> Frame {
+    if pos >= buf.len() {
+        return Frame::End;
+    }
+    let rest = buf.len() - pos;
+    if rest < 8 {
+        return Frame::Torn;
+    }
+    let header_len = get_u32(buf, pos) as usize;
+    let body_len = get_u32(buf, pos + 4) as usize;
+    // Only reached with two zero lengths; a real frame then has a nonzero checksum, so this stops early.
+    if header_len == 0 && body_len == 0 && zeros(buf, pos) {
+        return Frame::Torn;
+    }
+    if header_len > MAX_HEADER || body_len > MAX_BODY {
+        return Frame::Corrupt;
+    }
+    let size = 8 + header_len + body_len;
+    if rest < size + 4 {
+        return Frame::Torn;
+    }
+    if adler32(&buf[pos..pos + size]) != get_u32(buf, pos + size) {
+        return if rest == size + 4 { Frame::Torn } else { Frame::Corrupt };
+    }
+    Frame::Record { header: pos + 8, header_len, body: pos + 8 + header_len, body_len, next: pos + size + 4 }
+}

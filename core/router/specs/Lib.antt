@@ -1,0 +1,10 @@
+from Prim.Native.Nat use ℕ, ◌+◌
+from native.Bool use eqb, leb
+from std.Bool use Bool, cond, ◌&&◌, ◌||◌
+
+-- JS \w on one byte. UTF-8 bytes of 128 and above are never word bytes.
+abbrev pub is_word : ℕ → Bool
+is_word b = (leb 48 b && leb b 57) || (leb 65 b && leb b 90) || (leb 97 b && leb b 122) || eqb b 95
+
+abbrev pub lower : ℕ → ℕ
+lower b = cond (leb 65 b && leb b 90) (b + 32) b

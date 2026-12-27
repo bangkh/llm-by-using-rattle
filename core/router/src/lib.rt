@@ -1,0 +1,112 @@
+#![targets("x86_64-linux")]
+
+// Rule-based routing (docs/design.md "자동 모델 선택"). Pure functions only: no LLM, no I/O.
+// Must match categorize() and choose() in shell/reference-core/main.ts.
+
+pub const CHAT: u8 = 0;
+pub const CODING: u8 = 1;
+pub const WRITING: u8 = 2;
+pub const ANALYSIS: u8 = 3;
+
+// JS \w for one byte. Bytes of multibyte UTF-8 (>= 128) are never word bytes, as in JS without the u flag.
+#[total]
+pub fn is_word(b: u8) -> bool
+    ensures { result ≡ specs.is_word b }
+{
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+}
+
+// ASCII only. Continuation bytes of UTF-8 are >= 128, so Hangul needles are unaffected.
+#[total]
+pub fn lower(b: u8) -> u8
+    ensures { result ≡ specs.lower b }
+{
+    if b >= 65 && b <= 90 { b + 32 } else { b }
+}
+
+// True when needle occurs in text, comparing text in ASCII lowercase. needle must be lowercase.
+// With word, the match must have a non-word byte (or the edge) on both sides, like JS \b...\b.
+pub fn find(text: &[u8], needle: &[u8], word: bool) -> bool {
+    let n = needle.len();
+    if n == 0 || n > text.len() {
+        return false;
+    }
+    let last = text.len() - n;
+    let mut i = 0;
+    while i <= last {
+        let mut j = 0;
+        while j < n && lower(text[i + j]) == needle[j] {
+            j += 1;
+        }
+        if j == n {
+            let left = i == 0 || !is_word(text[i - 1]);
+            let right = i == last || !is_word(text[i + n]);
+            if !word || (left && right) {
+                return true;
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
+fn any_word(text: &[u8], words: &[&str]) -> bool {
+    for w in words {
+        if find(text, w.as_bytes(), true) {
+            return true;
+        }
+    }
+    false
+}
+
+fn any_part(text: &[u8], parts: &[&str]) -> bool {
+    for p in parts {
+        if find(text, p.as_bytes(), false) {
+            return true;
+        }
+    }
+    false
+}
+
+// First matching rule wins: coding, writing, analysis, else chat.
+pub fn category(text: &[u8]) -> u8 {
+    let coding_words = ["function", "class", "def", "import", "error", "exception", "bug",
+        "stacktrace", "stack trace", "compile", "regex", "sql"];
+    let coding_parts = ["```", "코드", "함수", "에러", "오류", "버그", "컴파일", "디버그", "프로그래밍"];
+    let writing = ["작성", "써줘", "써 줘", "글을", "요약", "번역", "이메일", "메일", "문장", "교정", "보고서", "자기소개"];
+    let analysis = ["분석", "비교", "장단점", "왜", "원인", "추론", "계산", "증명", "전략"];
+    if any_word(text, &coding_words) || any_part(text, &coding_parts) {
+        CODING
+    } else if any_part(text, &writing) {
+        WRITING
+    } else if any_part(text, &analysis) {
+        ANALYSIS
+    } else {
+        CHAT
+    }
+}
+
+// tags[i] has bit (1 << c) set when enabled model i carries category c.
+// The first model tagged with the category, else the first tagged chat, else the first model.
+// None only when there is no model.
+pub fn pick(cat: u8, tags: &[u8]) -> Option<usize> {
+    if tags.len() == 0 {
+        return None;
+    }
+    let want = if cat < 8 { cat } else { CHAT };
+    let mut i = 0;
+    while i < tags.len() {
+        if (tags[i] >> want) & 1 == 1 {
+            return Some(i);
+        }
+        i += 1;
+    }
+    let mut j = 0;
+    while j < tags.len() {
+        if tags[j] & 1 == 1 {
+            return Some(j);
+        }
+        j += 1;
+    }
+    Some(0)
+}

@@ -1,7 +1,7 @@
 // Host-only protocol experiment. The parser modules are compiled from the .rt files.
-// The harness uses Rust I/O and a separate, disposable store under --data.
+// The harness uses Rust I/O; state lives in --data/log.bin as core/store frames.
 use json::Value::{self, Array, Bool, Number, Object, Text};
-use std::io::{self, BufRead, Read, Write};
+use std::io::{self, Read, Write};
 use std::path::PathBuf;
 
 macro_rules! obj {
@@ -45,18 +45,27 @@ fn error(id: Option<&str>, model: Option<&str>, code: &str) -> io::Result<()> {
     emit(Object(fields))
 }
 
-fn category(s: &str) -> &'static str {
-    let lower = s.to_ascii_lowercase();
-    let mut words = lower.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'));
-    if words.any(|w| matches!(w, "function"|"class"|"def"|"import"|"error"|"exception"|"bug"|"stacktrace"|"compile"|"regex"|"sql"))
-        || ["\u{60}\u{60}\u{60}", "stack trace", "코드", "함수", "에러", "오류", "버그", "컴파일", "디버그", "프로그래밍"].iter().any(|p| lower.contains(p)) {
-        "coding"
-    } else if ["작성", "써 줘", "써줘", "글을", "요약", "번역", "이메일", "메일", "문장", "교정", "보고서", "자기소개"].iter().any(|p| s.contains(p)) {
-        "writing"
-    } else if ["분석", "비교", "장단점", "왜", "원인", "추론", "계산", "증명", "전략"].iter().any(|p| s.contains(p)) {
-        "analysis"
-    } else { "chat" }
+// Index = router category number.
+const CATEGORIES: [&str; 4] = ["chat", "coding", "writing", "analysis"];
+
+fn tag_mask(model: &Value) -> u8 {
+    let mut mask = 0;
+    for tag in list(model, "tags").unwrap_or(&[]) {
+        if let Some(i) = CATEGORIES.iter().position(|c| Some(*c) == tag.text()) { mask |= 1 << i; }
+    }
+    mask
 }
+
+// (input, output) micro-USD per 1,000,000 tokens. Absent: free. Checked once at startup.
+fn price(model: &Value) -> Option<(u64, u64)> {
+    let Some(p) = model.get("price") else { return Some((0, 0)); };
+    let input = nat(p, "input")? as u64;
+    let output = nat(p, "output")? as u64;
+    (input <= budget::MAX_PRICE && output <= budget::MAX_PRICE).then_some((input, output))
+}
+
+fn clamp32(n: u64) -> u32 { n.min(u32::MAX as u64) as u32 }
+fn micro(n: u64) -> Value { Number(n.to_string()) }
 
 const SYSTEM: &str = "You are a helpful assistant. Answer in the user's language.";
 
@@ -66,21 +75,26 @@ struct Conversation {
     messages: Vec<Value>,
 }
 
-fn context(c: &Conversation, latest: &str, window: usize) -> Option<Value> {
-    let mut room = window.checked_sub(2048 + SYSTEM.len().div_ceil(3) + latest.len().div_ceil(3))?;
+// The messages to send and their estimated prompt tokens. None: system + latest + output reserve do not fit.
+fn context(c: &Conversation, latest: &str, window: usize) -> Option<(Value, usize)> {
+    let system = budget::tokens(SYSTEM.len());
+    let last = budget::tokens(latest.len());
+    let mut room = budget::room(window, system, last, budget::OUTPUT_RESERVE)?;
+    let mut prompt = system + last;
     let mut items = vec![obj!("role"=>text("user"), "content"=>text(latest))];
     for msg in c.messages.iter().rev().skip(1) {
         let role = field(msg, "role")?;
         if role != "user" && !matches!(msg.get("primary"), Some(Bool(true))) { continue; }
         let body = field(msg, "text")?;
-        let cost = body.len().div_ceil(3);
+        let cost = budget::tokens(body.len());
         if cost > room { break; }
         room -= cost;
+        prompt += cost;
         items.push(obj!("role"=>text(role), "content"=>text(body)));
     }
     items.push(obj!("role"=>text("system"), "content"=>text(SYSTEM)));
     items.reverse();
-    Some(Array(items))
+    Some((Array(items), prompt))
 }
 
 struct Transfer {
@@ -91,6 +105,8 @@ struct Transfer {
     primary: bool,
     status: usize,
     reply: provider::Reply,
+    price: (u64, u64),
+    hold: u64,
 }
 
 struct Core {
@@ -100,6 +116,11 @@ struct Core {
     next_conv: usize,
     next_req: usize,
     log: PathBuf,
+    limit: Option<u64>,
+    spent: u64,
+    held: u64,
+    // Holds read from the log without a settle record.
+    open: Vec<(String, u64)>,
 }
 
 impl Core {
@@ -112,6 +133,16 @@ impl Core {
     }
 
     fn apply(&mut self, r: Value) {
+        if let Some(req) = field(&r, "hold") {
+            self.open.retain(|(q, _)| q != req);
+            self.open.push((req.into(), nat(&r, "micro").unwrap_or(0) as u64));
+            return;
+        }
+        if let Some(req) = field(&r, "settle") {
+            self.open.retain(|(q, _)| q != req);
+            self.spent = self.spent.saturating_add(nat(&r, "micro").unwrap_or(0) as u64);
+            return;
+        }
         let Some(name) = field(&r, "conv") else { return; };
         let pos = self.conversations.iter().position(|c| c.name == name);
         if let Some(title) = field(&r, "title") {
@@ -127,14 +158,11 @@ impl Core {
     }
 
     fn record(&mut self, mut r: Value) -> io::Result<()> {
-        let mut file = std::fs::OpenOptions::new().append(true).create(true).open(&self.log)?;
-        // Text may exceed one JSON line. Store it after a small, length-delimited header.
+        // Text may exceed one JSON line: it goes in the frame body, the rest in a small JSON header.
         let body = message_body(&mut r).map(std::mem::take).unwrap_or_default();
-        let bytes = json::serialize(&r).map_err(|_| io::ErrorKind::InvalidData)?;
-        file.write_all(&bytes)?;
-        file.write_all(b"\n")?;
-        file.write_all(&(body.len() as u32).to_le_bytes())?;
-        file.write_all(body.as_bytes())?;
+        let header = json::serialize(&r).map_err(|_| io::ErrorKind::InvalidData)?;
+        let frame = store::encode(&header, body.as_bytes()).ok_or(io::ErrorKind::InvalidData)?;
+        std::fs::OpenOptions::new().append(true).create(true).open(&self.log)?.write_all(&frame)?;
         if let Some(s) = message_body(&mut r) { *s = body; }
         self.apply(r);
         Ok(())
@@ -199,16 +227,15 @@ impl Core {
         emit(obj!("t"=>text("accepted"), "id"=>text(id), "conv"=>text(&conv)))?;
         if names == ["auto"] && self.models.is_empty() { return error(Some(id), None, "no_model"); }
         self.record(obj!("conv"=>text(&conv), "msg"=>obj!("role"=>text("user"), "text"=>text(latest))))?;
-        let c = self.conversations.last().ok_or(io::ErrorKind::InvalidData)?;
-        let mut picked = Vec::new();
+        let last = self.conversations.last().ok_or(io::ErrorKind::InvalidData)?;
+        let c = Conversation { name: last.name.clone(), title: String::new(), messages: last.messages.clone() };
+        let mut picked: Vec<Value> = Vec::new();
         for name in names {
             let config = if name == "auto" {
-                let cat = category(latest);
-                let tagged = |tag: &str| self.models.iter().find(|v| {
-                    list(v, "tags").unwrap_or(&[]).iter().any(|s| s.text() == Some(tag))
-                });
-                let v = tagged(cat).or_else(|| tagged("chat")).unwrap_or(&self.models[0]);
-                emit(obj!("t"=>text("route"), "id"=>text(id), "model"=>text(field(v,"id").unwrap_or("")), "category"=>text(cat)))?;
+                let cat = router::category(latest.as_bytes());
+                let masks: Vec<u8> = self.models.iter().map(tag_mask).collect();
+                let v = &self.models[router::pick(cat, &masks).ok_or(io::ErrorKind::InvalidData)?];
+                emit(obj!("t"=>text("route"), "id"=>text(id), "model"=>text(field(v,"id").unwrap_or("")), "category"=>text(CATEGORIES[cat as usize])))?;
                 v
             } else if let Some(v) = self.models.iter().find(|v| field(v, "id") == Some(name)) {
                 v
@@ -216,14 +243,23 @@ impl Core {
                 error(Some(id), Some(name), "unknown_model")?;
                 continue;
             };
-            picked.push(config);
+            picked.push(config.clone());
         }
-        for (ix, config) in picked.into_iter().enumerate() {
+        for (ix, config) in picked.iter().enumerate() {
             let model = field(config, "id").ok_or(io::ErrorKind::InvalidData)?;
-            let Some(messages) = context(c, latest, nat(config, "context_window").unwrap_or(0)) else {
+            let Some((messages, prompt)) = context(&c, latest, nat(config, "context_window").unwrap_or(0)) else {
                 error(Some(id), Some(model), "context_too_long")?;
                 continue;
             };
+            let price = price(config).ok_or(io::ErrorKind::InvalidData)?;
+            let cost = budget::quote(clamp32(prompt as u64), budget::OUTPUT_RESERVE as u32, price.0, price.1);
+            // A free request always runs, even after an overrun.
+            if let (Some(limit), true) = (self.limit, cost > 0) {
+                if !budget::reserve(limit, self.spent.saturating_add(self.held), cost) {
+                    error(Some(id), Some(model), "budget_exceeded")?;
+                    continue;
+                }
+            }
             let body = obj!("model"=>text(field(config, "provider_model").unwrap_or("")),
                 "messages"=>messages, "stream"=>Bool(true), "max_tokens"=>num(2048),
                 "stream_options"=>obj!("include_usage"=>Bool(true)));
@@ -235,6 +271,8 @@ impl Core {
             let path = if endpoint == "ollama" { "/v1/chat/completions" } else { "/api/v1/chat/completions" };
             self.next_req += 1;
             let req = format!("r{}", self.next_req);
+            self.held += cost;
+            if cost > 0 { self.record(obj!("hold"=>text(&req), "micro"=>micro(cost)))?; }
             let b64 = String::from_utf8(base64::encode(&bytes)).map_err(|_| io::ErrorKind::InvalidData)?;
             let request = obj!("t"=>text("http_request"), "req"=>text(&req), "endpoint"=>text(endpoint),
                 "path"=>text(path), "method"=>text("POST"), "body_b64"=>Text(b64),
@@ -243,18 +281,29 @@ impl Core {
             match json::serialize(&request) {
                 Ok(bytes) if bytes.len() < lines::MAX_LINE => send_line(bytes)?,
                 _ => {
+                    self.held -= cost;
+                    if cost > 0 { self.record(obj!("settle"=>text(&req), "micro"=>micro(0)))?; }
                     error(Some(id), Some(model), "message_too_large")?;
                     continue;
                 }
             }
             self.pending.push(Transfer { id: id.into(), req, model: model.into(), conv: conv.clone(),
-                primary: ix == 0, status: 0, reply: provider::Reply::new() });
+                primary: ix == 0, status: 0, reply: provider::Reply::new(), price, hold: cost });
         }
         Ok(())
     }
 
     fn finish(&mut self, i: usize, code: Option<&str>, abort: bool) -> io::Result<()> {
         let t = self.pending.remove(i);
+        // Charge: quoted usage when done; nothing when the provider refused or was unreachable; else the whole hold.
+        let refused = code.is_some_and(|c| c == "provider_unreachable" || c.starts_with("provider_http_"));
+        let charge = match code {
+            None => budget::quote(clamp32(t.reply.input_tokens), clamp32(t.reply.output_tokens), t.price.0, t.price.1),
+            Some(_) if refused => 0,
+            Some(_) => t.hold,
+        };
+        self.held -= t.hold;
+        if t.hold > 0 || charge > 0 { self.record(obj!("settle"=>text(&t.req), "micro"=>micro(charge)))?; }
         if abort { emit(obj!("t"=>text("http_abort"), "req"=>text(&t.req)))?; }
         if !t.reply.text.is_empty() && self.conversations.iter().any(|c| c.name == t.conv) {
             self.record(obj!("conv"=>Text(t.conv), "msg"=>obj!("role"=>text("assistant"), "model"=>text(&t.model),
@@ -331,24 +380,31 @@ fn message_body(v: &mut Value) -> Option<&mut String> {
     Some(s)
 }
 
+// Torn tail (interrupted append): cut it off and go on. Corrupt frame before the end: refuse to start
+// and leave the file as it is, so nothing is written after damage.
 fn replay(core: &mut Core) -> io::Result<()> {
-    let mut file = io::BufReader::new(std::fs::File::open(&core.log)?);
-    let mut header = Vec::new();
+    let log = std::fs::read(&core.log)?;
+    let mut pos = 0;
     loop {
-        header.clear();
-        if file.by_ref().take(lines::MAX_LINE as u64).read_until(10, &mut header)? == 0 { return Ok(()); }
-        if header.last() != Some(&10) { return Err(io::ErrorKind::InvalidData.into()); }
-        let mut r = json::parse(&header).map_err(|_| io::ErrorKind::InvalidData)?;
-        let mut len = [0; 4];
-        file.read_exact(&mut len)?;
-        let size = u32::from_le_bytes(len) as usize;
-        if size > provider::MAX_TEXT { return Err(io::ErrorKind::InvalidData.into()); }
-        let mut body = vec![0; size];
-        file.read_exact(&mut body)?;
-        if let Some(s) = message_body(&mut r) {
-            *s = String::from_utf8(body).map_err(|_| io::ErrorKind::InvalidData)?;
+        match store::decode(&log, pos) {
+            store::Frame::Record { header, header_len, body, body_len, next } => {
+                let bad = || io::Error::new(io::ErrorKind::InvalidData, format!("log record at byte {pos} is not valid"));
+                let mut r = json::parse(&log[header..header + header_len]).map_err(|_| bad())?;
+                if let Some(s) = message_body(&mut r) {
+                    *s = String::from_utf8(log[body..body + body_len].to_vec()).map_err(|_| bad())?;
+                }
+                core.apply(r);
+                pos = next;
+            }
+            store::Frame::End => return Ok(()),
+            store::Frame::Torn => {
+                std::fs::OpenOptions::new().write(true).open(&core.log)?.set_len(pos as u64)?;
+                return Ok(());
+            }
+            store::Frame::Corrupt => {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, format!("log is damaged at byte {pos}")));
+            }
         }
-        core.apply(r);
     }
 }
 
@@ -357,12 +413,21 @@ fn main() -> io::Result<()> {
         .map(PathBuf::from).ok_or(io::ErrorKind::InvalidInput);
     let data = arg("--data")?;
     let config = json::parse(&std::fs::read(arg("--models")?)?).map_err(|_| io::ErrorKind::InvalidData)?;
-    let models = list(&config, "models").ok_or(io::ErrorKind::InvalidData)?.iter()
+    let models: Vec<Value> = list(&config, "models").ok_or(io::ErrorKind::InvalidData)?.iter()
         .filter(|v| matches!(v.get("enabled"), Some(Bool(true)))).cloned().collect();
+    if models.iter().any(|m| price(m).is_none()) { return Err(io::Error::new(io::ErrorKind::InvalidData, "bad price")); }
+    let limit = match config.get("spend_limit") {
+        None | Some(Value::Null) => None,
+        Some(_) => Some(nat(&config, "spend_limit").ok_or(io::Error::new(io::ErrorKind::InvalidData, "bad spend_limit"))? as u64),
+    };
     std::fs::create_dir_all(&data)?;
     let mut core = Core { models, pending: Vec::new(), conversations: Vec::new(), next_conv: 0, next_req: 0,
-        log: data.join("host-experiment.bin") };
+        log: data.join("log.bin"), limit, spent: 0, held: 0, open: Vec::new() };
     if core.log.try_exists()? { replay(&mut core)?; }
+    // A request still open when the core stopped may have been billed: charge its whole hold.
+    for (req, m) in std::mem::take(&mut core.open) {
+        core.record(obj!("settle"=>text(&req), "micro"=>micro(m)))?;
+    }
     let mut input = io::stdin().lock();
     let mut buf = [0; lines::CHUNK];
     let mut reader = lines::Lines::new();

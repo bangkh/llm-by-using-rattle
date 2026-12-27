@@ -400,3 +400,112 @@ test("an input line that is not UTF-8 or has a lone surrogate is bad_json", asyn
   await assertQuiet(core);
   await core.close();
 });
+
+// Spending cap (core/budget). $1 per million tokens both ways = 1 micro-USD per token.
+// One "hi" request holds about 2,070 micro-USD (prompt + 2,048 output), so a 3,000 cap fits one hold, not two.
+const PRICED = {
+  spend_limit: 3000,
+  models: [
+    { id: "p", label: "Priced", endpoint: "openrouter", provider_model: "fake/p", tags: ["chat"], context_window: 32000, enabled: true,
+      price: { input: 1_000_000, output: 1_000_000 } },
+    { id: "free", label: "Free", endpoint: "ollama", provider_model: "fake/free", tags: [], context_window: 32000, enabled: true },
+  ],
+};
+
+async function pricedCore(data = tempData(PRICED)) {
+  const core = new CoreDriver(data);
+  await core.start();
+  return { core, data };
+}
+async function refused(core: CoreDriver, id: string, model = "p") {
+  core.send({ t: "chat", id, conv: null, models: [model], text: "hi" });
+  const seen = await core.until(m => m.t === "error" || m.t === "http_request");
+  return seen.at(-1).t === "error" && seen.at(-1).code === "budget_exceeded";
+}
+
+test("spending cap: a second open hold is refused, free models still run, done settles to actual usage", async () => {
+  const { core } = await pricedCore();
+  const first = await chat(core, "u1", ["p"]);
+  assert.equal(await refused(core, "u2"), true, "two holds exceed the cap");
+  assert.equal(await refused(core, "u3", "free"), false, "a free model costs nothing");
+  // Done with usage 12 + 7 tokens: 19 micro-USD settled, the hold is released.
+  feed(core, first.reqs[0].req, BASIC, 64);
+  assert.equal((await core.until(m => m.t === "done" && m.id === "u1")).at(-1).t, "done");
+  assert.equal(await refused(core, "u4"), false, "after settling, the next hold fits");
+  await core.close();
+});
+
+test("spending cap: refused or unreachable providers charge nothing; cancel after 200 charges the hold", async () => {
+  const { core } = await pricedCore();
+  let r = await chat(core, "u1", ["p"]);
+  feed(core, r.reqs[0].req, Buffer.from("no"), 2, 500);
+  await core.until(m => m.t === "error" && m.id === "u1");
+  r = await chat(core, "u2", ["p"]);
+  core.send({ t: "http_fail", req: r.reqs[0].req, reason: "connect" });
+  await core.until(m => m.t === "error" && m.id === "u2");
+  r = await chat(core, "u3", ["p"]);
+  core.send({ t: "http_head", req: r.reqs[0].req, status: 200, headers: [] });
+  core.send({ t: "cancel", id: "u3" });
+  await core.until(m => m.t === "error" && m.id === "u3");
+  assert.equal(await refused(core, "u4"), true, "the cancelled request was charged its hold");
+  await core.close();
+});
+
+test("spending cap: a request open at shutdown is charged its hold after restart", async () => {
+  let { core, data } = await pricedCore();
+  await chat(core, "u1", ["p"]);
+  await core.close();
+  ({ core } = await pricedCore(data));
+  assert.equal(await refused(core, "u2"), true);
+  await core.close();
+});
+
+test("spending cap: settled usage survives restart", async () => {
+  let { core, data } = await pricedCore();
+  const r = await chat(core, "u1", ["p"]);
+  feed(core, r.reqs[0].req, BASIC, 64);
+  await core.until(m => m.t === "done");
+  await core.close();
+  ({ core } = await pricedCore(data));
+  assert.equal(await refused(core, "u2"), false, "19 spent + one hold still fits");
+  await core.close();
+  ({ core } = await pricedCore(tempData({ ...PRICED, spend_limit: 0 })));
+  assert.equal(await refused(core, "u3"), true, "a zero cap refuses any priced request");
+  assert.equal(await refused(core, "u4", "free"), false);
+  await core.close();
+  // Overrun: usage far above the hold. Afterwards priced requests are refused, free ones still run.
+  ({ core } = await pricedCore());
+  const over = await chat(core, "u5", ["p"]);
+  feed(core, over.reqs[0].req, Buffer.from(BASIC.toString("utf8").replace(/"prompt_tokens":\d+/, "\"prompt_tokens\":9000")), 64);
+  await core.until(m => m.t === "done");
+  assert.equal(await refused(core, "u6"), true);
+  assert.equal(await refused(core, "u7", "free"), false);
+  await core.close();
+});
+
+test("a torn log tail is cut off at start, so later records survive the next restart", async () => {
+  const data = tempData();
+  let core = new CoreDriver(data);
+  await core.start();
+  const first = await chat(core, "u1", ["a"], "첫 질문");
+  feed(core, first.reqs[0].req, BASIC, 64);
+  await core.until(m => m.t === "done");
+  await core.close();
+  // Simulate an interrupted append on every log the core keeps: a frame prefix with no newline.
+  const { appendFileSync, readdirSync } = await import("node:fs");
+  for (const f of readdirSync(data.dir)) {
+    if (f !== "models.json") appendFileSync(resolve(data.dir, f), Buffer.from([5, 0, 0, 0, 9, 0, 0, 0, 0x7b]));
+  }
+  core = new CoreDriver(data);
+  await core.start();
+  const second = await chat(core, "u2", ["a"], "두 번째", first.conv);
+  feed(core, second.reqs[0].req, BASIC, 64);
+  await core.until(m => m.t === "done");
+  await core.close();
+  core = new CoreDriver(data);
+  await core.start();
+  core.send({ t: "get_conversation", id: "q", conv: first.conv });
+  const got = await core.next();
+  assert.deepEqual(got.data.messages.map((m: any) => m.text), ["첫 질문", BASIC_TEXT, "두 번째", BASIC_TEXT]);
+  await core.close();
+});

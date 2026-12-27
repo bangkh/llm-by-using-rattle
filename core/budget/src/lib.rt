@@ -1,0 +1,69 @@
+#![targets("x86_64-linux")]
+
+// Context room and the spending cap (docs/design.md "지출 상한", docs/core-protocol.md).
+// Money is integer micro-USD. Prices are micro-USD per 1,000,000 tokens.
+
+pub const OUTPUT_RESERVE: usize = 2048;
+// $1,000 per million tokens. With token counts below 2^32 every product stays below 2^63.
+pub const MAX_PRICE: u64 = 1000000000;
+
+// Token estimate: UTF-8 bytes / 3, rounded up.
+#[total]
+pub fn tokens(bytes: usize) -> usize
+    ensures { result ≡ specs.tokens bytes }
+    ensures cover { bytes ≤ result * 3 }
+    ensures tight { result * 3 < bytes + 3 }
+{
+    bytes / 3 + if bytes % 3 == 0 { 0 } else { 1 }
+}
+
+// Tokens left for history once the system prompt, the latest message and the output reserve fit.
+// The system prompt and the latest message are never dropped: if they do not fit, None.
+#[total]
+pub fn room(window: usize, system: usize, latest: usize, output: usize) -> Option<usize>
+    ensures none { result ≡ None ↔ window < system + latest + output }
+    ensures fit { (n : ℕ) → result ≡ Some n → n + system + latest + output ≡ window }
+{
+    if system > window {
+        return None;
+    }
+    let left = window - system;
+    if latest > left {
+        return None;
+    }
+    let history = left - latest;
+    if output > history { None } else { Some(history - output) }
+}
+
+// Highest cost of one request, rounded up to whole micro-USD.
+#[total]
+pub fn quote(input: u32, output: u32, price_in: u64, price_out: u64) -> u64
+    requires { price_in ≤ 1000000000 }
+    requires { price_out ≤ 1000000000 }
+    ensures { result ≡ specs.quote input output price_in price_out }
+{
+    let total = input as u64 * price_in + output as u64 * price_out;
+    total / 1000000 + if total % 1000000 == 0 { 0 } else { 1 }
+}
+
+// used = settled spending plus open holds. A request may start only if its quote still fits.
+#[total]
+pub fn reserve(limit: u64, used: u64, cost: u64) -> bool
+    ensures { result ≡ true ↔ used + cost ≤ limit }
+{
+    used <= limit && cost <= limit - used
+}
+
+// (charged against the hold, hold released, cost above the hold).
+#[total]
+pub fn settle(held: u64, actual: u64) -> (u64, u64, u64)
+    ensures { result ≡ specs.settle held actual }
+    ensures hold { result.0 + result.1 ≡ held }
+    ensures invoice { result.0 + result.2 ≡ actual }
+{
+    if actual <= held {
+        (actual, held - actual, 0)
+    } else {
+        (held, 0, actual - held)
+    }
+}
