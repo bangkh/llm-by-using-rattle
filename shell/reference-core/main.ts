@@ -17,6 +17,12 @@ type Req = {
 
 const MAX_OUTPUT_TOKENS = 2048;
 const MAX_ERR_BODY = 64 * 1024;
+// Same limits as core/sse: an SSE line over 64 KiB or an event over 1 MiB ends that model with response_too_large.
+const MAX_SSE_LINE = 64 * 1024;
+const MAX_SSE_EVENT = 1024 * 1024;
+const MAX_RESPONSE_TEXT = 4 * 1024 * 1024;
+// Results must fit one protocol line (1 MiB) with room for the envelope.
+const RESULT_BUDGET = 900 * 1024;
 const SYSTEM = "You are a helpful assistant. Answer in the user's language.";
 
 const args = process.argv.slice(2);
@@ -44,7 +50,26 @@ if (existsSync(logPath)) {
 function record(r: object) { appendFileSync(logPath, JSON.stringify(r) + "\n"); apply(r); }
 
 // ---- output ----
-function out(m: object) { process.stdout.write(encodeLine(m)); }
+function out(m: object) {
+  let line: string;
+  try { line = encodeLine(m); } catch {
+    // Oversized message: answer with a small error instead of dying.
+    const id = (m as any).id;
+    line = encodeLine({ t: "error", ...(typeof id === "string" ? { id } : {}), code: "message_too_large", message: "reply exceeds line limit" });
+  }
+  process.stdout.write(line);
+}
+// Keeps items from the front of list while their JSON fits the budget.
+function fit<T>(list: T[]): { items: T[]; truncated: boolean } {
+  let used = 0;
+  const items: T[] = [];
+  for (const x of list) {
+    used += Buffer.byteLength(JSON.stringify(x)) + 1;
+    if (used > RESULT_BUDGET) return { items, truncated: true };
+    items.push(x);
+  }
+  return { items, truncated: false };
+}
 function err(code: string, message: string, extra: object = {}) { out({ t: "error", ...extra, code, message }); }
 
 // ---- router ----
@@ -156,6 +181,7 @@ function onChat(m: any) {
 // SSE: lines end with \n (optionally \r\n); a blank line dispatches the event's data lines.
 function sseFeed(r: Req, text: string) {
   r.buf += text;
+  if (r.finished) return;
   let nl: number;
   while ((nl = r.buf.indexOf("\n")) >= 0) {
     let line = r.buf.slice(0, nl);
@@ -163,8 +189,13 @@ function sseFeed(r: Req, text: string) {
     if (line.endsWith("\r")) line = line.slice(0, -1);
     if (line === "") { sseDispatch(r); continue; }
     if (line.startsWith(":")) continue;
-    if (line.startsWith("data:")) r.data.push(line.slice(line[5] === " " ? 6 : 5));
+    if (line.startsWith("data:")) {
+      r.data.push(line.slice(line[5] === " " ? 6 : 5));
+      if (r.data.reduce((n, d) => n + d.length + 1, 0) > MAX_SSE_EVENT) { finish(r, "error", "response_too_large", "event exceeds 1 MiB"); return; }
+    }
+    if (r.finished) return;
   }
+  if (r.buf.length > MAX_SSE_LINE) finish(r, "error", "response_too_large", "line exceeds 64 KiB");
 }
 function sseDispatch(r: Req) {
   if (r.data.length === 0) return;
@@ -173,9 +204,13 @@ function sseDispatch(r: Req) {
   if (data === "[DONE]") return;
   let ev: any;
   try { ev = JSON.parse(data); } catch { return; }
-  if (ev?.error) { finish(r, "error", "provider_error", String(ev.error.message ?? "provider error")); return; }
+  if (ev?.error) { finish(r, "error", "provider_error", String(ev.error.message ?? "provider error").slice(0, 500)); return; }
   const piece = ev?.choices?.[0]?.delta?.content;
-  if (typeof piece === "string" && piece) { r.text += piece; out({ t: "delta", id: r.id, model: r.model, text: piece }); }
+  if (typeof piece === "string" && piece) {
+    if (r.text.length + piece.length > MAX_RESPONSE_TEXT) { finish(r, "error", "response_too_large", "answer exceeds 4 MiB"); return; }
+    r.text += piece;
+    out({ t: "delta", id: r.id, model: r.model, text: piece });
+  }
   const u = ev?.usage;
   if (u && Number.isSafeInteger(u.prompt_tokens) && Number.isSafeInteger(u.completion_tokens)) {
     r.usage = { input_tokens: u.prompt_tokens, output_tokens: u.completion_tokens };
@@ -218,11 +253,16 @@ function onQuery(m: any) {
   if (m.t === "list_models") return out({ t: "result", id, data: { models: models.map(({ id, label, tags }) => ({ id, label, tags })) } });
   if (m.t === "list_conversations") {
     const list = [...convs.values()].filter(c => !c.deleted).sort((a, b) => b.seq - a.seq).map(c => ({ conv: c.conv, title: c.title }));
-    return out({ t: "result", id, data: { conversations: list } });
+    const { items, truncated } = fit(list);
+    return out({ t: "result", id, data: { conversations: items, truncated } });
   }
   const c = typeof m.conv === "string" ? convs.get(m.conv) : undefined;
   if (!c || c.deleted) return err("not_found", "no such conversation", { id });
-  if (m.t === "get_conversation") return out({ t: "result", id, data: { conv: c.conv, title: c.title, messages: c.messages } });
+  if (m.t === "get_conversation") {
+    // Newest messages win when the whole conversation does not fit one line.
+    const { items, truncated } = fit(c.messages.slice().reverse());
+    return out({ t: "result", id, data: { conv: c.conv, title: c.title, messages: items.reverse(), truncated } });
+  }
   record({ k: "del", conv: c.conv });
   out({ t: "result", id, data: { deleted: c.conv } });
 }

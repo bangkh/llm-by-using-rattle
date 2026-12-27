@@ -86,9 +86,11 @@ ID 규칙: `id`는 셸이 정하는 사용자 요청 ID, `req`는 코어가 정�
 | 요청 | data |
 |---|---|
 | `list_models` | `{models: [{id, label, tags}]}` |
-| `list_conversations` | `{conversations: [{conv, title}]}`, 최근에 바뀐 순 |
-| `get_conversation` | `{conv, title, messages: [{role, text, model?, primary?, partial?}]}` |
+| `list_conversations` | `{conversations: [{conv, title}], truncated}`, 최근에 바뀐 순 |
+| `get_conversation` | `{conv, title, messages: [{role, text, model?, primary?, partial?}], truncated}` |
 | `delete_conversation` | `{deleted: conv}` |
+
+결과가 한 줄(1 MiB)에 안 들어가면 약 900 KiB까지만 담고 `truncated: true`로 표시한다. 대화 목록은 최근 것부터, 대화 내용은 최근 메시지부터 남긴다.
 
 대화 ID는 `c1`, `c2`처럼 `c` + 숫자다. 로그를 다시 읽어 가장 큰 번호 다음부터 쓴다. 제목은 첫 메시지 앞 40자다.
 
@@ -122,6 +124,8 @@ ID 규칙: `id`는 셸이 정하는 사용자 요청 ID, `req`는 코어가 정�
 | `provider_http_<n>` | 공급자가 200이 아닌 상태를 돌려줌 | 모델 |
 | `provider_error` | 스트림 안의 오류 이벤트 | 모델 |
 | `provider_unreachable` | 셸이 요청을 보내지 못함 (`http_fail`) | 모델 |
+| `response_too_large` | SSE 줄 64 KiB 초과, 이벤트 1 MiB 초과, 답변 4 MiB 초과 | 모델 |
+| `message_too_large` | 코어가 보낼 메시지가 한 줄 한도를 넘음 (보내지 않고 이 오류로 대신함) | 요청 |
 
 셸이 만드는 코드: `core_unavailable`, `core_timeout`, `core_restarted`.
 

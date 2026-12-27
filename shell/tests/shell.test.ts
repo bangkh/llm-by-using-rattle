@@ -188,6 +188,8 @@ test("e2e: request guards", async () => {
     assert.equal((await call(s.port, "POST", "/api/chat", { models: ["ok"], text: "" })).status, 400);
     assert.equal((await call(s.port, "POST", "/api/chat", { models: ["ok"], text: "x".repeat(70000) })).status, 400);
     assert.equal((await call(s.port, "GET", "/../package.json")).status === 200, false);
+    assert.equal((await call(s.port, "GET", "//evil.example/x")).status, 404);
+    assert.equal((await call(s.port, "GET", "//")).status === 200, true, "// is the index, not another host");
     const index = await call(s.port, "GET", "/");
     assert.equal(index.status, 200);
     assert.match(index.text, /<title>Rattle LLM<\/title>/);

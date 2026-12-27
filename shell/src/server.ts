@@ -144,9 +144,12 @@ export function createShellServer(opts: { core: Core; endpoints: Endpoints; webR
     const allowedHosts = new Set([`127.0.0.1:${port}`, `localhost:${port}`]);
     // DNS rebinding guard: a page on another site must not reach this server through a renamed host.
     if (!allowedHosts.has(req.headers.host ?? "")) { res.writeHead(421); res.end(); return; }
-    const url = new URL(req.url ?? "/", "http://localhost");
-    const path = url.pathname;
     try {
+      // Origin-form only. Prefixing keeps "//host" from being read as another authority.
+      const target = req.url ?? "/";
+      if (!target.startsWith("/")) { res.writeHead(400); res.end(); return; }
+      const url = new URL("http://localhost" + target);
+      const path = url.pathname;
       if (path.startsWith("/api/")) {
         // Cross-site pages can send simple POSTs; require our own origin and a JSON content type.
         const origin = req.headers.origin;

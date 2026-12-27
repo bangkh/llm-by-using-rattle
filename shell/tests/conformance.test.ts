@@ -263,3 +263,32 @@ test("unknown conversation is refused", async () => {
   assert.equal(m.id, "u1");
   await core.close();
 });
+
+test("an SSE line over 64 KiB ends that model with response_too_large; the core survives", async () => {
+  const { core } = await started();
+  const { reqs } = await chat(core, "u1", ["a"]);
+  feed(core, reqs[0].req, Buffer.from("data: " + "x".repeat(70 * 1024)), 8192);
+  const seen = await core.until(m => m.t === "error" || m.t === "done");
+  assert.equal(seen.at(-1).code, "response_too_large");
+  await assertQuiet(core);
+  await core.close();
+});
+
+test("a conversation larger than one line is returned truncated, newest first kept", async () => {
+  const { core } = await started();
+  let conv: string | null = null;
+  for (let i = 0; i < 3; i++) {
+    core.send({ t: "chat", id: `u${i}`, conv, models: ["a"], text: `${i}` + "가".repeat(130 * 1024) });
+    const seen = await core.until(m => m.t === "error");
+    conv = seen[0].conv;
+    assert.equal(seen.at(-1).code, "context_too_long");
+  }
+  core.send({ t: "get_conversation", id: "q", conv });
+  const m = await core.next();
+  assert.equal(m.t, "result");
+  assert.equal(m.data.truncated, true);
+  assert.ok(m.data.messages.length >= 1 && m.data.messages.length < 3);
+  assert.equal(m.data.messages.at(-1).text[0], "2");
+  await assertQuiet(core);
+  await core.close();
+});
