@@ -20,7 +20,7 @@ export USE_BAZEL_VERSION=9.3.1
 work=$(mktemp -d "$TMPDIR/llm-core.XXXXXXXX")
 trap 'rm -r -- "$work"' EXIT
 export LLM_TMP=$work ANTT_CACHE_DIR=$work/antt-cache
-modules=(lines base64 json sse provider router budget store)
+modules=(lines base64 json sse provider session router budget store)
 
 case ${1:-host} in
   host|conformance)
@@ -58,7 +58,7 @@ case ${1:-host} in
       exit 1
     fi
     bazel --batch --output_user_root="$LAB/bazel-root" --output_base="$work/bazel-out-base" \
-      --host_jvm_args="-Djava.io.tmpdir=$TMPDIR" build "${args[@]}" //lines //base64 //json //sse //provider //router //budget //store
+      --host_jvm_args="-Djava.io.tmpdir=$TMPDIR" build "${args[@]}" //lines //base64 //json //sse //provider //session //router //budget //store
     ;;
   *) echo 'Expected host, conformance, analyze or full' >&2; exit 2 ;;
 esac

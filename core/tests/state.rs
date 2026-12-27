@@ -164,3 +164,26 @@ fn store_decode_never_panics_on_noise() {
         let _ = records(&buf);
     }
 }
+
+fn transfer(id: &str, req: &str) -> session::Transfer {
+    session::Transfer { id: id.into(), req: req.into(), model: "a".into(), conv: "c1".into(), primary: true,
+        status: 0, reply: provider::Reply::new(), price: (0, 0), hold: 0 }
+}
+
+#[test]
+fn session_ends_each_request_once() {
+    let mut s = session::Session::new();
+    assert_eq!((s.next_req(), s.next_req()), (1, 2));
+    s.add(transfer("u1", "r1"));
+    s.add(transfer("u1", "r2"));
+    s.add(transfer("u2", "r3"));
+    assert_eq!(s.find("r9"), None);
+    assert_eq!(s.of_chat("u9"), None);
+    let i = s.find("r2").unwrap();
+    s.get(i).status = 200;
+    let t = s.take(i);
+    assert_eq!((t.req.as_str(), t.status), ("r2", 200));
+    assert_eq!(s.find("r2"), None, "a taken request is gone, so it cannot end twice");
+    while let Some(i) = s.of_chat("u1") { s.take(i); }
+    assert_eq!((s.find("r1"), s.find("r3").is_some()), (None, true));
+}

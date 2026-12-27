@@ -97,24 +97,11 @@ fn context(c: &Conversation, latest: &str, window: usize) -> Option<(Value, usiz
     Some((Array(items), prompt))
 }
 
-struct Transfer {
-    id: String,
-    req: String,
-    model: String,
-    conv: String,
-    primary: bool,
-    status: usize,
-    reply: provider::Reply,
-    price: (u64, u64),
-    hold: u64,
-}
-
 struct Core {
     models: Vec<Value>,
-    pending: Vec<Transfer>,
+    pending: session::Session,
     conversations: Vec<Conversation>,
     next_conv: usize,
-    next_req: usize,
     log: PathBuf,
     limit: Option<u64>,
     spent: u64,
@@ -214,7 +201,7 @@ impl Core {
         if latest.is_empty() || names.is_empty() || names.len() > 3 || names.len() > 1 && names.contains(&"auto") {
             return error(Some(id), None, "bad_message");
         }
-        if self.pending.iter().any(|t| t.id == id) { return error(Some(id), None, "duplicate_id"); }
+        if self.pending.of_chat(id).is_some() { return error(Some(id), None, "duplicate_id"); }
         let conv = match m.get("conv") {
             None | Some(Value::Null) => {
                 let name = format!("c{}", self.next_conv + 1);
@@ -269,8 +256,7 @@ impl Core {
             };
             let endpoint = field(config, "endpoint").unwrap_or("");
             let path = if endpoint == "ollama" { "/v1/chat/completions" } else { "/api/v1/chat/completions" };
-            self.next_req += 1;
-            let req = format!("r{}", self.next_req);
+            let req = format!("r{}", self.pending.next_req());
             self.held += cost;
             if cost > 0 { self.record(obj!("hold"=>text(&req), "micro"=>micro(cost)))?; }
             let b64 = String::from_utf8(base64::encode(&bytes)).map_err(|_| io::ErrorKind::InvalidData)?;
@@ -287,14 +273,14 @@ impl Core {
                     continue;
                 }
             }
-            self.pending.push(Transfer { id: id.into(), req, model: model.into(), conv: conv.clone(),
+            self.pending.add(session::Transfer { id: id.into(), req, model: model.into(), conv: conv.clone(),
                 primary: ix == 0, status: 0, reply: provider::Reply::new(), price, hold: cost });
         }
         Ok(())
     }
 
     fn finish(&mut self, i: usize, code: Option<&str>, abort: bool) -> io::Result<()> {
-        let t = self.pending.remove(i);
+        let t = self.pending.take(i);
         // Charge fails closed: nothing only when the provider answered with a non-200 status; the quoted
         // usage when done with usage; else (no usage, cancel, http_fail, stream error) the whole hold.
         let refused = t.status != 0 && t.status != 200;
@@ -317,8 +303,8 @@ impl Core {
     }
 
     fn http(&mut self, kind: &str, m: &Value) -> io::Result<()> {
-        let Some(i) = self.pending.iter().position(|t| Some(t.req.as_str()) == field(m, "req")) else { return Ok(()); };
-        let t = &mut self.pending[i];
+        let Some(i) = field(m, "req").and_then(|r| self.pending.find(r)) else { return Ok(()); };
+        let t = self.pending.get(i);
         let mut pieces = Vec::new();
         let result = match kind {
             "http_head" => { t.status = nat(m, "status").unwrap_or(0); return Ok(()); }
@@ -362,7 +348,7 @@ impl Core {
                 let Some(id) = id else { return error(None, None, "bad_message"); };
                 if t == "chat" { return self.chat(id, &m); }
                 if t != "cancel" { return self.query(t, id, &m); }
-                while let Some(i) = self.pending.iter().position(|r| r.id == id) {
+                while let Some(i) = self.pending.of_chat(id) {
                     self.finish(i, Some("cancelled"), true)?;
                 }
                 Ok(())
@@ -423,7 +409,7 @@ fn main() -> io::Result<()> {
         Some(_) => Some(nat(&config, "spend_limit").ok_or(io::Error::new(io::ErrorKind::InvalidData, "bad spend_limit"))? as u64),
     };
     std::fs::create_dir_all(&data)?;
-    let mut core = Core { models, pending: Vec::new(), conversations: Vec::new(), next_conv: 0, next_req: 0,
+    let mut core = Core { models, pending: session::Session::new(), conversations: Vec::new(), next_conv: 0,
         log: data.join("log.bin"), limit, spent: 0, held: 0, open: Vec::new() };
     if core.log.try_exists()? { replay(&mut core)?; }
     // A request still open when the core stopped may have been billed: charge its whole hold.

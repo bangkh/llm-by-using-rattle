@@ -1,0 +1,73 @@
+#![targets("x86_64-linux")]
+
+// Requests in flight (docs/core-protocol.md, state rules). An entry leaves the table only through
+// take(), once, so each request ends at most once; a req that is not in the table changes nothing.
+
+use provider::Reply;
+
+#[derive(Drop)]
+pub struct Transfer {
+    pub id: String,
+    pub req: String,
+    pub model: String,
+    pub conv: String,
+    pub primary: bool,
+    pub status: usize,
+    pub reply: Reply,
+    // (input, output) micro-USD per 1,000,000 tokens, and the micro-USD held for this request.
+    pub price: (u64, u64),
+    pub hold: u64,
+}
+
+#[derive(Drop)]
+pub struct Session {
+    open: Vec<Transfer>,
+    next: usize,
+}
+
+impl Session {
+    pub fn new() -> Session {
+        Session { open: Vec::new(), next: 0 }
+    }
+
+    // Request numbers count from 1 in each run of the core; the wire id is "r" + number.
+    pub fn next_req(&mut self) -> usize {
+        self.next += 1;
+        self.next
+    }
+
+    pub fn add(&mut self, t: Transfer) {
+        self.open.push(t);
+    }
+
+    pub fn find(&self, req: &str) -> Option<usize> {
+        let mut i = 0;
+        while i < self.open.len() {
+            if self.open[i].req.as_str() == req {
+                return Some(i);
+            }
+            i += 1;
+        }
+        None
+    }
+
+    // The first open request of a chat, for cancel and duplicate ids.
+    pub fn of_chat(&self, id: &str) -> Option<usize> {
+        let mut i = 0;
+        while i < self.open.len() {
+            if self.open[i].id.as_str() == id {
+                return Some(i);
+            }
+            i += 1;
+        }
+        None
+    }
+
+    pub fn get(&mut self, i: usize) -> &mut Transfer {
+        &mut self.open[i]
+    }
+
+    pub fn take(&mut self, i: usize) -> Transfer {
+        self.open.remove(i)
+    }
+}

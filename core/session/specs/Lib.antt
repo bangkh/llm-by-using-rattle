@@ -1,0 +1,1 @@
+-- No spec functions yet. Planned: take removes exactly one entry; find of an absent req is None (docs/design.md 5장, session).
