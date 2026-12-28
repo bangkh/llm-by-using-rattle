@@ -1,5 +1,6 @@
 secrets/
 data/*.jsonl
 data/log.bin
+data/log-tails/
 reports/
 node_modules/

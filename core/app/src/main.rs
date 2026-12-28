@@ -75,12 +75,11 @@ struct Conversation {
     messages: Vec<Value>,
 }
 
-// The messages to send and their estimated prompt tokens. None: system + latest + output reserve do not fit.
-fn context(c: &Conversation, latest: &str, window: usize) -> Option<(Value, usize)> {
+// None when the system prompt, latest message and output reserve do not fit.
+fn context(c: &Conversation, latest: &str, window: usize) -> Option<Value> {
     let system = budget::tokens(SYSTEM.len());
     let last = budget::tokens(latest.len());
     let mut room = budget::room(window, system, last, budget::OUTPUT_RESERVE)?;
-    let mut prompt = system + last;
     let mut items = vec![obj!("role"=>text("user"), "content"=>text(latest))];
     for msg in c.messages.iter().rev().skip(1) {
         let role = field(msg, "role")?;
@@ -89,12 +88,11 @@ fn context(c: &Conversation, latest: &str, window: usize) -> Option<(Value, usiz
         let cost = budget::tokens(body.len());
         if cost > room { break; }
         room -= cost;
-        prompt += cost;
         items.push(obj!("role"=>text(role), "content"=>text(body)));
     }
     items.push(obj!("role"=>text("system"), "content"=>text(SYSTEM)));
     items.reverse();
-    Some((Array(items), prompt))
+    Some(Array(items))
 }
 
 struct Core {
@@ -234,13 +232,21 @@ impl Core {
         }
         for (ix, config) in picked.iter().enumerate() {
             let model = field(config, "id").ok_or(io::ErrorKind::InvalidData)?;
-            let Some((messages, prompt)) = context(&c, latest, nat(config, "context_window").unwrap_or(0)) else {
+            let Some(messages) = context(&c, latest, nat(config, "context_window").unwrap_or(0)) else {
                 error(Some(id), Some(model), "context_too_long")?;
                 continue;
             };
+            let body = obj!("model"=>text(field(config, "provider_model").unwrap_or("")),
+                "messages"=>messages, "stream"=>Bool(true), "max_tokens"=>num(budget::OUTPUT_RESERVE),
+                "stream_options"=>obj!("include_usage"=>Bool(true)));
+            let Ok(bytes) = json::serialize(&body) else {
+                error(Some(id), Some(model), "message_too_large")?;
+                continue;
+            };
+            // Reserve one input token per JSON byte. Provider-added tokens can still exceed this hold.
             let price = price(config).ok_or(io::ErrorKind::InvalidData)?;
             assert!(price.0 <= budget::MAX_PRICE && price.1 <= budget::MAX_PRICE);
-            let cost = budget::quote(clamp32(prompt as u64), budget::OUTPUT_RESERVE as u32, price.0, price.1);
+            let cost = budget::quote(bytes.len() as u32, budget::OUTPUT_RESERVE as u32, price.0, price.1);
             // A free request always runs, even after an overrun.
             if let (Some(limit), true) = (self.limit, cost > 0) {
                 if !budget::reserve(limit, self.spent.saturating_add(self.held), cost) {
@@ -248,13 +254,6 @@ impl Core {
                     continue;
                 }
             }
-            let body = obj!("model"=>text(field(config, "provider_model").unwrap_or("")),
-                "messages"=>messages, "stream"=>Bool(true), "max_tokens"=>num(2048),
-                "stream_options"=>obj!("include_usage"=>Bool(true)));
-            let Ok(bytes) = json::serialize(&body) else {
-                error(Some(id), Some(model), "message_too_large")?;
-                continue;
-            };
             let endpoint = field(config, "endpoint").unwrap_or("");
             let path = if endpoint == "ollama" { "/v1/chat/completions" } else { "/api/v1/chat/completions" };
             let req = format!("r{}", self.pending.next_req());
@@ -373,8 +372,24 @@ fn message_body(v: &mut Value) -> Option<&mut String> {
     Some(s)
 }
 
-// Torn tail (interrupted append): cut it off and go on. Corrupt frame before the end: refuse to start
-// and leave the file as it is, so nothing is written after damage.
+// The final checksum can also fail on a complete, damaged record. Save the exact suffix
+// before truncating, and never reuse the name of a previous recovery.
+fn save_tail(dir: PathBuf, tail: &[u8]) -> io::Result<()> {
+    std::fs::create_dir_all(&dir)?;
+    let mut n = 0u64;
+    loop {
+        match std::fs::File::create_new(dir.join(format!("log.bin.{n}"))) {
+            Ok(mut file) => {
+                file.write_all(tail)?;
+                return file.sync_all();
+            }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => n = n.checked_add(1).ok_or(e)?,
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+// Leave the log untouched on corruption before the end or any backup failure.
 fn replay(core: &mut Core) -> io::Result<()> {
     let log = std::fs::read(&core.log)?;
     let mut pos = 0;
@@ -391,6 +406,7 @@ fn replay(core: &mut Core) -> io::Result<()> {
             }
             store::Frame::End => return Ok(()),
             store::Frame::Torn => {
+                save_tail(core.log.with_file_name("log-tails"), &log[pos..])?;
                 std::fs::OpenOptions::new().write(true).open(&core.log)?.set_len(pos as u64)?;
                 return Ok(());
             }

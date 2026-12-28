@@ -3,7 +3,7 @@
 // Rattle core:     CORE_CMD='["/path/to/core"]' node --test shell/tests/conformance.test.ts
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { CoreDriver, FIXTURES, feed, tempData } from "./core-driver.ts";
 
@@ -402,7 +402,7 @@ test("an input line that is not UTF-8 or has a lone surrogate is bad_json", asyn
 });
 
 // Spending cap (core/budget). $1 per million tokens both ways = 1 micro-USD per token.
-// One "hi" request holds about 2,070 micro-USD (prompt + 2,048 output), so a 3,000 cap fits one hold, not two.
+// The 3,000 cap fits one "hi" request (JSON bytes + 2,048 output tokens), but not two.
 const PRICED = {
   spend_limit: 3000,
   models: [
@@ -422,6 +422,25 @@ async function refused(core: CoreDriver, id: string, model = "p") {
   const seen = await core.until(m => m.t === "error" || m.t === "http_request");
   return seen.at(-1).t === "error" && seen.at(-1).code === "budget_exceeded";
 }
+
+test("spending cap holds the UTF-8 request body plus max output without shrinking context", async () => {
+  // Multibyte text and JSON escapes fit a 2,100-token context only with the usual context estimate.
+  const text = '가🦀\n"\\'.repeat(6);
+  const models = [{ ...PRICED.models[0], context_window: 2100 }];
+  const { core: probe } = await pricedCore(tempData({ models }));
+  const { reqs } = await chat(probe, "probe", ["p"], text);
+  await probe.close();
+  const bytes = Buffer.from(reqs[0].body_b64, "base64");
+  const hold = bytes.length + 2048;
+  for (const spend_limit of [hold, hold - 1]) {
+    const { core } = await pricedCore(tempData({ models, spend_limit }));
+    core.send({ t: "chat", id: "u1", conv: null, models: ["p"], text });
+    const reply = (await core.until(m => m.t === "http_request" || m.t === "error")).at(-1);
+    await core.close();
+    if (spend_limit === hold) assert.equal(reply.t, "http_request");
+    else assert.equal(reply.code, "budget_exceeded");
+  }
+});
 
 test("spending cap: a second open hold is refused, free models still run, done settles to actual usage", async () => {
   const { core } = await pricedCore();
@@ -495,6 +514,41 @@ test("spending cap: settled usage survives restart", async () => {
   await core.close();
 });
 
+// A complete binary frame for {} with a bad checksum. It is also an unterminated JSONL tail.
+const damagedTail = Buffer.from([2, 0, 0, 0, 0, 0, 0, 0, 0x7b, 0x7d, 0, 0, 0, 0]);
+
+async function damagedLog() {
+  const data = tempData();
+  const core = new CoreDriver(data);
+  try {
+    await core.start();
+    await chat(core, "u1", ["a"]);
+  } finally { await core.close(); }
+  const name = existsSync(resolve(data.dir, "log.bin")) ? "log.bin" : "reference-log.jsonl";
+  const log = resolve(data.dir, name);
+  const good = readFileSync(log);
+  appendFileSync(log, damagedTail);
+  return { data, name, log, good, backups: resolve(data.dir, "log-tails") };
+}
+
+test("log recovery saves just the damaged tail and never overwrites an earlier backup", async () => {
+  const { data, name, log, good, backups } = await damagedLog();
+  mkdirSync(backups);
+  writeFileSync(resolve(backups, name + ".0"), "previous");
+  assert.equal(await new CoreDriver(data).close(), 0);
+  assert.deepEqual(readFileSync(log), good);
+  assert.equal(readFileSync(resolve(backups, name + ".0"), "utf8"), "previous");
+  assert.deepEqual(readFileSync(resolve(backups, name + ".1")), damagedTail);
+});
+
+test("log recovery refuses to start without a backup and leaves the original intact", async () => {
+  const { data, log, good, backups } = await damagedLog();
+  writeFileSync(backups, "path is blocked");
+  const code = await new CoreDriver(data).close();
+  assert.deepEqual(readFileSync(log), Buffer.concat([good, damagedTail]));
+  assert.ok(code !== null && code !== 0);
+});
+
 test("a torn log tail is cut off at start, so later records survive the next restart", async () => {
   const data = tempData();
   let core = new CoreDriver(data);
@@ -504,7 +558,6 @@ test("a torn log tail is cut off at start, so later records survive the next res
   await core.until(m => m.t === "done");
   await core.close();
   // Simulate an interrupted append on every log the core keeps: a frame prefix with no newline.
-  const { appendFileSync, readdirSync } = await import("node:fs");
   for (const f of readdirSync(data.dir)) {
     if (f !== "models.json") appendFileSync(resolve(data.dir, f), Buffer.from([5, 0, 0, 0, 9, 0, 0, 0, 0x7b]));
   }

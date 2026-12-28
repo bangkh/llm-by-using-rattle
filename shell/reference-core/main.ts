@@ -1,7 +1,7 @@
 // Reference core: the behavior the Rattle core must match (docs/core-protocol.md).
 // It is a test oracle and a stand-in until the Rattle core runs. Keep it simple and close to the spec.
 // Usage: node main.ts --data <dir> --models <models.json>
-import { appendFileSync, existsSync, mkdirSync, readFileSync, truncateSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, truncateSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { LineReader, decodeUtf8, encodeLine, parseJson } from "../src/jsonl.ts";
 import { MAX_RAW_CHUNK, PROTOCOL_VERSION } from "../src/protocol.ts";
@@ -62,11 +62,26 @@ function apply(r: any) {
   else if (r.k === "hold" && micro(r.micro)) openHolds.set(r.req, r.micro);
   else if (r.k === "settle" && micro(r.micro)) { openHolds.delete(r.req); spent += r.micro; }
 }
+function saveTail(tail: Buffer) {
+  const dir = resolve(dataDir, "log-tails");
+  mkdirSync(dir, { recursive: true });
+  for (let n = 0; ; n++) {
+    try {
+      writeFileSync(resolve(dir, "reference-log.jsonl." + n), tail, { flag: "wx", flush: true });
+      return;
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+    }
+  }
+}
 if (existsSync(logPath)) {
   const raw = readFileSync(logPath);
-  // A torn last record would swallow the next append: cut the log back to its last newline.
-  if (raw.length && raw[raw.length - 1] !== 10) truncateSync(logPath, raw.lastIndexOf(10) + 1);
-  for (const line of raw.toString("utf8").split("\n")) {
+  const end = raw.lastIndexOf(10) + 1;
+  if (end < raw.length) {
+    saveTail(raw.subarray(end));
+    truncateSync(logPath, end);
+  }
+  for (const line of raw.toString("utf8", 0, end).split("\n")) {
     if (!line) continue;
     try { apply(JSON.parse(line)); } catch { /* torn last record: skip */ }
   }
@@ -208,14 +223,16 @@ function onChat(m: any) {
     const req = r.req;
     const messages = context({ ...conv!, messages: history }, text, model);
     if (!messages) return finish(r, "error", "context_too_long", "message does not fit the model context");
-    const cost = quote(messages.reduce((n, x) => n + tokens(x.content), 0), MAX_OUTPUT_TOKENS, model.price);
+    const body = { model: model.provider_model, messages, stream: true, max_tokens: MAX_OUTPUT_TOKENS, stream_options: { include_usage: true } };
+    // Reserve one input token per JSON byte. Provider-added tokens can still exceed this hold.
+    const bytes = Buffer.from(JSON.stringify(body));
+    const cost = quote(bytes.length, MAX_OUTPUT_TOKENS, model.price);
     if (!reserve(cost)) return finish(r, "error", "budget_exceeded", "spending limit reached");
     r.hold = cost;
     held += cost;
     if (cost > 0) record({ k: "hold", req, micro: cost });
-    const body = { model: model.provider_model, messages, stream: true, max_tokens: MAX_OUTPUT_TOKENS, stream_options: { include_usage: true } };
     const request = { t: "http_request", req, endpoint: model.endpoint, method: "POST", path: model.endpoint === "ollama" ? "/v1/chat/completions" : "/api/v1/chat/completions",
-      headers: [["content-type", "application/json"], ["accept", "text/event-stream"]], body_b64: Buffer.from(JSON.stringify(body)).toString("base64") };
+      headers: [["content-type", "application/json"], ["accept", "text/event-stream"]], body_b64: bytes.toString("base64") };
     // Too large for one line: end this model instead of leaving it open. Nothing was sent, so release the hold.
     try { encodeLine(request); } catch { held -= r.hold; if (r.hold > 0) record({ k: "settle", req, micro: 0 }); r.hold = 0; return finish(r, "error", "message_too_large", "request exceeds line limit"); }
     r.sent = true;
