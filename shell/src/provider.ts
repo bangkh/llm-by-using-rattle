@@ -1,7 +1,7 @@
 import { MAX_RAW_CHUNK, type Header } from "./protocol.ts";
 
 // Where the core may send requests. Anything else is refused before any network I/O.
-export type Endpoint = { base: string; paths: string[]; key?: string };
+export type Endpoint = { base: string; paths: string[]; key?: string; timeoutMs?: number };
 export type Endpoints = Record<string, Endpoint>;
 
 const METHODS = new Set(["POST"]);
@@ -44,7 +44,7 @@ export async function perform(r: HttpRequest, endpoints: Endpoints, send: Send, 
   const headers = new Headers(r.headers);
   // The destination is fixed above, so the key can only go to its own endpoint.
   if (ep.key) headers.set("authorization", `Bearer ${ep.key}`);
-  const timeout = AbortSignal.timeout(TIMEOUT_MS);
+  const timeout = AbortSignal.timeout(ep.timeoutMs ?? TIMEOUT_MS);
   try {
     const res = await fetch(new URL(r.path, ep.base), {
       method: r.method, headers, body: Buffer.from(r.body_b64, "base64"),

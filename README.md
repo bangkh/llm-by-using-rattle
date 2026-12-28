@@ -29,6 +29,7 @@ npm test                      # shell units, e2e, core conformance (reference co
 npm run fake-provider         # local fake LLM on 127.0.0.1:8090 (separate terminal)
 LLM_OPENROUTER_BASE=http://127.0.0.1:8090 npm start   # UI on http://127.0.0.1:8080, no API key needed
 npm start                     # real OpenRouter; needs secrets/openrouter.key
+npm run local                 # models on this PC (Ollama on D:), no key, nothing leaves the PC in auto mode
 ```
 
 In PowerShell, set the variable first: `$env:LLM_OPENROUTER_BASE="http://127.0.0.1:8090"; npm start`.

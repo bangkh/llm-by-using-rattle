@@ -29,7 +29,9 @@ const endpoints: Endpoints = {
   openrouter: openrouterOverride
     ? { base: openrouterOverride, paths: ["/api/v1/chat/completions"] }
     : { base: "https://openrouter.ai", paths: ["/api/v1/chat/completions"], key: key("openrouter.key") },
-  ollama: { base: overrideBase(process.env.LLM_OLLAMA_BASE) ?? "http://127.0.0.1:11434", paths: ["/v1/chat/completions"] },
+  ollama: { base: overrideBase(process.env.LLM_OLLAMA_BASE) ?? "http://127.0.0.1:11434", paths: ["/v1/chat/completions"],
+    // A CPU model writes a few tokens per second, so 2048 tokens can take over ten minutes.
+    timeoutMs: 1_200_000 },
 };
 if (openrouterOverride) console.error(`[shell] OpenRouter replaced by local fake ${openrouterOverride}; no key sent`);
 else if (!endpoints.openrouter.key) console.error("[shell] secrets/openrouter.key not found: OpenRouter models will fail with 401");
