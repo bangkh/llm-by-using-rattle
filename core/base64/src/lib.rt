@@ -26,10 +26,10 @@ pub fn encode(bytes: &[u8]) -> Vec<u8>
         let a = bytes[i];
         let b = if left > 1 { bytes[i + 1] } else { 0 };
         let c = if left > 2 { bytes[i + 2] } else { 0 };
-        out.push(ALPHABET[(a >> 2) as usize]);
-        out.push(ALPHABET[(((a & 3) << 4) | (b >> 4)) as usize]);
-        out.push(if left > 1 { ALPHABET[(((b & 15) << 2) | (c >> 6)) as usize] } else { 61 });
-        out.push(if left > 2 { ALPHABET[(c & 63) as usize] } else { 61 });
+        out.push(ALPHABET[(a / 4) as usize]);
+        out.push(ALPHABET[(a % 4 * 16 + b / 16) as usize]);
+        out.push(if left > 1 { ALPHABET[(b % 16 * 4 + c / 64) as usize] } else { 61 });
+        out.push(if left > 2 { ALPHABET[(c % 64) as usize] } else { 61 });
         if left <= 3 { break; }
         i += 3;
     }

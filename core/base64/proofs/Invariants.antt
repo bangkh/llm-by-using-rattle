@@ -1,0 +1,19 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.base64.crate.given use encode-given, decode-given
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌++◌,
+    ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌>◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≥◌, ◌⊎◌
+
+abbrev pub encode {𝓁} : encode-given {𝓁, _}
+encode = record {
+  loop-i = λ now. (3 * length now.out ≡ 4 * now.i) × (now.i % 3 ≡ 0) × (now.i ≤ length now.bytes.now);
+}
+
+abbrev pub decode {𝓁} : decode-given {𝓁, _}
+decode = record {
+  loop-text = λ now. (now.i ≤ length now.text.now) × (length now.out ≤ now.i);
+}

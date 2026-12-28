@@ -32,7 +32,7 @@ impl Session {
 
     // Request numbers count from 1 in each run of the core; the wire id is "r" + number.
     pub fn next_req(&mut self) -> usize {
-        self.next += 1;
+        self.next = self.next.checked_add(1).expect("request numbers ran out");
         self.next
     }
 
@@ -63,11 +63,15 @@ impl Session {
         None
     }
 
-    pub fn get(&mut self, i: usize) -> &mut Transfer {
+    pub fn get(&mut self, i: usize) -> &mut Transfer
+        requires { i < length self.old.open }
+    {
         &mut self.open[i]
     }
 
-    pub fn take(&mut self, i: usize) -> Transfer {
+    pub fn take(&mut self, i: usize) -> Transfer
+        requires { i < length self.old.open }
+    {
         self.open.remove(i)
     }
 }

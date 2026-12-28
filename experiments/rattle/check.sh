@@ -18,7 +18,7 @@ export PATH=$LAB/bin:$LAB/cargo/bin:$LAB/target/release:$PATH
 export RUSTUP_TOOLCHAIN=nightly-2026-08-15
 export USE_BAZEL_VERSION=9.3.1
 work=$(mktemp -d "$TMPDIR/llm-rattle.XXXXXXXX")
-trap 'rm -r -- "$work"' EXIT
+trap 'chmod -R u+w -- "$work"; rm -rf -- "$work"' EXIT
 export ANTT_CACHE_DIR=$work/antt-cache
 
 case ${1:-check} in

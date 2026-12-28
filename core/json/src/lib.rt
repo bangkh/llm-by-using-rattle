@@ -33,29 +33,58 @@ fn hex(b: u8) -> u32
     else { 16 }
 }
 
-fn skip(s: &[u8], i: &mut usize) {
+fn skip(s: &[u8], i: &mut usize)
+    requires { i.old ≤ length s.now }
+    ensures ahead { i.old ≤ i.new }
+    ensures inside { i.new ≤ length s.now }
+{
     while *i < s.len() && space(s[*i]) { *i += 1; }
 }
 
-fn eat(s: &[u8], i: &mut usize, b: u8) -> bool {
+fn eat(s: &[u8], i: &mut usize, b: u8) -> bool
+    requires { i.old ≤ length s.now }
+    ensures ahead { i.old ≤ i.new }
+    ensures inside { i.new ≤ length s.now }
+{
     if *i >= s.len() || s[*i] != b { return false; }
     *i += 1;
     true
 }
 
-fn unit(s: &[u8], i: &mut usize) -> Result<u32, ()> {
+// Moves past w if it comes next.
+fn word(s: &[u8], i: &mut usize, w: &[u8]) -> bool
+    requires { i.old ≤ length s.now }
+    ensures ahead { i.old ≤ i.new }
+    ensures inside { i.new ≤ length s.now }
+{
+    if s.len() - *i < w.len() || &s[*i..*i + w.len()] != w { return false; }
+    *i += w.len();
+    true
+}
+
+fn unit(s: &[u8], i: &mut usize) -> Result<u32, ()>
+    requires { i.old ≤ length s.now }
+    ensures ahead { i.old ≤ i.new }
+    ensures inside { i.new ≤ length s.now }
+{
     let mut code = 0;
-    for _ in 0..4 {
+    let mut n: usize = 0;
+    while n < 4 {
         if *i >= s.len() { return Err(()); }
         let d = hex(s[*i]);
         if d == 16 { return Err(()); }
         code = code * 16 + d;
         *i += 1;
+        n += 1;
     }
     Ok(code)
 }
 
-fn string(s: &[u8], i: &mut usize) -> Result<String, ()> {
+fn string(s: &[u8], i: &mut usize) -> Result<String, ()>
+    requires { i.old ≤ length s.now }
+    ensures ahead { i.old ≤ i.new }
+    ensures inside { i.new ≤ length s.now }
+{
     if !eat(s, i, b'"') { return Err(()); }
     let mut out = String::new();
     while *i < s.len() {
@@ -95,13 +124,21 @@ fn string(s: &[u8], i: &mut usize) -> Result<String, ()> {
     Err(())
 }
 
-fn digits(s: &[u8], i: &mut usize) -> bool {
+fn digits(s: &[u8], i: &mut usize) -> bool
+    requires { i.old ≤ length s.now }
+    ensures ahead { i.old ≤ i.new }
+    ensures inside { i.new ≤ length s.now }
+{
     let start = *i;
     while *i < s.len() && s[*i] >= 48 && s[*i] <= 57 { *i += 1; }
     *i > start
 }
 
-fn number(s: &[u8], i: &mut usize) -> bool {
+fn number(s: &[u8], i: &mut usize) -> bool
+    requires { i.old ≤ length s.now }
+    ensures ahead { i.old ≤ i.new }
+    ensures inside { i.new ≤ length s.now }
+{
     eat(s, i, b'-');
     if !eat(s, i, b'0') && !digits(s, i) { return false; }
     if eat(s, i, b'.') && !digits(s, i) { return false; }
@@ -112,7 +149,11 @@ fn number(s: &[u8], i: &mut usize) -> bool {
     true
 }
 
-fn value(s: &[u8], i: &mut usize, depth: usize) -> Result<Value, ()> {
+fn value(s: &[u8], i: &mut usize, depth: usize) -> Result<Value, ()>
+    requires { i.old ≤ length s.now }
+    ensures ahead { i.old ≤ i.new }
+    ensures inside { i.new ≤ length s.now }
+{
     skip(s, i);
     if *i >= s.len() { return Err(()); }
     if s[*i] == b'"' { return Ok(Value::Text(string(s, i)?)); }
@@ -148,9 +189,9 @@ fn value(s: &[u8], i: &mut usize, depth: usize) -> Result<Value, ()> {
         }
         return Ok(Value::Object(items));
     }
-    if s[*i..].starts_with(b"null") { *i += 4; return Ok(Value::Null); }
-    if s[*i..].starts_with(b"true") { *i += 4; return Ok(Value::Bool(true)); }
-    if s[*i..].starts_with(b"false") { *i += 5; return Ok(Value::Bool(false)); }
+    if word(s, i, b"null") { return Ok(Value::Null); }
+    if word(s, i, b"true") { return Ok(Value::Bool(true)); }
+    if word(s, i, b"false") { return Ok(Value::Bool(false)); }
     let start = *i;
     if !number(s, i) { return Err(()); }
     let n = std::str::from_utf8(&s[start..*i]).map_err(|_| ())?;
@@ -190,7 +231,9 @@ fn quoted(s: &str, out: &mut Vec<u8>) -> Result<(), ()> {
     Ok(())
 }
 
-fn write(v: &Value, out: &mut Vec<u8>, depth: usize) -> Result<(), ()> {
+fn write(v: &Value, out: &mut Vec<u8>, depth: usize) -> Result<(), ()>
+    ensures { result ≡ Ok tt → length out.new ≤ 1048576 }
+{
     if out.len() >= MAX_INPUT { return Err(()); }
     match v {
         Value::Null => out.extend_from_slice(b"null"),

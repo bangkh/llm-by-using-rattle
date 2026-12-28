@@ -71,7 +71,9 @@ impl Sse {
     }
 
     // Appends finished events to out. Returns how many events were dropped for size.
-    pub fn push(&mut self, chunk: &[u8], out: &mut Vec<Vec<u8>>) -> usize {
+    pub fn push(&mut self, chunk: &[u8], out: &mut Vec<Vec<u8>>) -> usize
+        ensures { result ≤ length chunk.now }
+    {
         self.consume(chunk, out, false)
     }
 
@@ -81,7 +83,9 @@ impl Sse {
         if self.consume(chunk, out, true) == 0 { Ok(()) } else { Err(()) }
     }
 
-    fn consume(&mut self, chunk: &[u8], out: &mut Vec<Vec<u8>>, stop: bool) -> usize {
+    fn consume(&mut self, chunk: &[u8], out: &mut Vec<Vec<u8>>, stop: bool) -> usize
+        ensures { result ≤ length chunk.now }
+    {
         let mut dropped = 0;
         for &b in chunk {
             if b == 10 {
@@ -107,13 +111,17 @@ impl Sse {
     }
 
     // End of stream: an unterminated last line counts as a line, then the pending event is dispatched.
-    pub fn finish(&mut self, out: &mut Vec<Vec<u8>>) -> usize {
+    pub fn finish(&mut self, out: &mut Vec<Vec<u8>>) -> usize
+        ensures { result ≤ 2 }
+    {
         let mut dropped = self.push(&[10], out);
         dropped += self.push(&[10], out);
         dropped
     }
 
-    fn end_line(&mut self, out: &mut Vec<Vec<u8>>) -> usize {
+    fn end_line(&mut self, out: &mut Vec<Vec<u8>>) -> usize
+        ensures { result ≤ 1 }
+    {
         let n = trimmed_len(&self.line);
         let k = kind(&self.line[..n]);
         if k == 0 {
@@ -139,7 +147,9 @@ impl Sse {
         0
     }
 
-    fn dispatch(&mut self, out: &mut Vec<Vec<u8>>) -> usize {
+    fn dispatch(&mut self, out: &mut Vec<Vec<u8>>) -> usize
+        ensures { result ≤ 1 }
+    {
         let dropped = if self.long_event { 1 } else { 0 };
         if self.has_data && !self.long_event {
             let mut event = Vec::new();

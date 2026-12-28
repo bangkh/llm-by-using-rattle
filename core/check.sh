@@ -18,7 +18,7 @@ export PATH=$LAB/bin:$CARGO_HOME/bin:$LAB/target/release:$PATH
 export RUSTUP_TOOLCHAIN=${RUSTUP_TOOLCHAIN:-nightly-2026-08-15}
 export USE_BAZEL_VERSION=9.3.1
 work=$(mktemp -d "$TMPDIR/llm-core.XXXXXXXX")
-trap 'rm -r -- "$work"' EXIT
+trap 'chmod -R u+w -- "$work"; rm -rf -- "$work"' EXIT
 export LLM_TMP=$work ANTT_CACHE_DIR=$work/antt-cache
 modules=(lines base64 json sse provider session router budget store)
 
@@ -27,7 +27,7 @@ case ${1:-host} in
     echo 'Local rustc build, contracts excluded. No Rattle verdict.'
     flags=(--edition=2024 -C overflow-checks=yes -C debug-assertions=yes -A dead_code -L "$work")
     for name in "${modules[@]}"; do
-      sed -E '/^#!\[targets/d; /^#\[total\]$/d; /^#\[derive\(Drop\)\]$/d; /^    ensures /d; /^    requires /d' \
+      sed -E '/^#!\[targets/d; /^#\[total\]$/d; /^#\[derive\(Drop\)\]$/d; /^ *ensures /d; /^ *requires /d' \
         "$name/src/lib.rt" > "$work/$name.rs"
       rustc "${flags[@]}" --crate-type lib "$work/$name.rs" --out-dir "$work"
       flags+=(--extern "$name=$work/lib$name.rlib")

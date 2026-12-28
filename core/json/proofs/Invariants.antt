@@ -1,0 +1,37 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.json.crate.given use skip-given, unit-given, string-given, digits-given, value-given, impl-Value-get-given
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌++◌,
+    ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌>◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≥◌, ◌⊎◌
+
+abbrev pub skip {𝓁} : skip-given {𝓁, _}
+skip = record { loop-i = λ now. (now.args.i.old ≤ now.i.old) × (now.i.old ≤ length now.s.now); }
+
+abbrev pub unit {𝓁} : unit-given {𝓁, _}
+unit = record {
+  loop-n = λ now. (now.args.i.old ≤ now.i.old) × (now.i.old ≤ length now.s.now) ×
+    (now.n ≡ 0 → now.code < 1) × (now.n ≡ 1 → now.code < 16) × (now.n ≡ 2 → now.code < 256) ×
+    (now.n ≡ 3 → now.code < 4096);
+}
+
+abbrev pub string {𝓁} : string-given {𝓁, _}
+string = record {
+  loop-i = λ now. (now.args.i.old ≤ now.i.old) × (now.i.old ≤ length now.s.now);
+  loop-i-2 = λ now. (now.args.i.old ≤ now.i.old) × (now.i.old ≤ length now.s.now) × (now.start ≤ now.i.old);
+}
+
+abbrev pub digits {𝓁} : digits-given {𝓁, _}
+digits = record { loop-i = λ now. (now.args.i.old ≤ now.i.old) × (now.i.old ≤ length now.s.now); }
+
+abbrev pub value {𝓁} : value-given {𝓁, _}
+value = record {
+  loop-s = λ now. (now.args.i.old ≤ now.i.old) × (now.i.old ≤ length now.s.now);
+  loop-s-then-not-eat = λ now. (now.args.i.old ≤ now.i.old) × (now.i.old ≤ length now.s.now);
+}
+
+abbrev pub impl-Value-get {𝓁} : impl-Value-get-given {𝓁, _}
+impl-Value-get = record { loop-i = λ now. now.i ≤ length now.items.now; }
