@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Run on the VM after each start: bash ~/project/ops/cloud/vm-run.sh
-# Starts (or resumes) the bootstrap in tmux, then the verification steps, then powers the VM off,
-# so a stopped instance bills only its disk. NO_SHUTDOWN=1 keeps it running for proof work.
+# Starts (or resumes) the bootstrap in tmux, then the verification steps, then powers the OS off.
+# Oracle keeps billing after an OS shutdown until the instance is stopped in the console. NO_SHUTDOWN=1 keeps it running for proof work.
 # bootstrap.sh skips finished steps, so a run cut short by a stop starts again where it can.
 set -uo pipefail
 self=$(readlink -f "$0")

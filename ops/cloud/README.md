@@ -17,7 +17,7 @@ Rattle 컴파일러를 빌드하고 증명을 돌리는 용도로만 쓰는 시�
 
 비용을 줄이는 규칙(사용자 지정: 오래 걸려도 최소 비용):
 
-- 켜 둔 시간만 돈이 나간다. 할 일이 끝나면 VM이 스스로 꺼지게 `vm-run.sh`로 돌린다. OS에서 끄면 Oracle 인스턴스는 Stopped가 되고 연산 요금이 멈춘다.
+- 켜 둔 시간만 돈이 나간다. 할 일이 끝나면 VM이 스스로 꺼지게 `vm-run.sh`로 돌린다. **OS에서 끄는 것만으로는 연산 요금이 멈추지 않는다.** 콘솔에는 계속 Running으로 보이고, 콘솔(또는 API)에서 **Stop**을 눌러야 멈춘다([Oracle 문서](https://docs.oracle.com/en-us/iaas/Content/Compute/Tasks/resource-billing-stopped-instances.htm)). SSH가 끊기면 콘솔에서 Stop한다.
 - 부트스트랩이 끝난 뒤 증명 작업만 할 때는 콘솔에서 Stop → Edit → Shape를 OCPU 2 / 메모리 16 GB로 줄인다.
 - 다 끝나면 `~/rattle-artifacts.tar.zst`를 D 드라이브로 내려받고 Terminate한다(부트 볼륨도 삭제).
 
