@@ -5,8 +5,7 @@
 // adds a data line. A blank line dispatches the event: its data lines joined by "\n".
 // A lone "\r" is not a line end, matching the reference core.
 //
-// Status: written by Claude, NOT yet checked by the Rattle compiler (no verification machine yet).
-// Only the local path ran: rustc on a copy without contract lines, plus fuzzing (core/sse/check.sh).
+// Status: the proved build passes (2026-12-28): no panic, the contracts below, and at most one drop per byte.
 // Planned contract for Sse::push, not stated yet: feeding any split of a byte string emits the same
 // events as specs.events of the whole string (chunk-split invariance, docs/design.md §5 rank 3).
 

@@ -236,22 +236,27 @@ docs/
 - `core/session`: 진행 중 요청 표. 요청은 `take`로 한 번만 빠지므로 최대 한 번 끝난다.
 - Rust 실험 코어를 실제 셸에 붙여 가짜 공급자로 종단 간 확인했다(`core/check.sh build`, 적합성과 셸 종단 간 테스트 51개 통과).
 
-### 사용자가 할 일 (여기서 막힘)
+완료 (Claude, 2026-12-28, 첫 Rattle 검증):
 
-나머지는 모두 VM이 있어야 진행된다. 순서는 [ops/cloud/README.md](../ops/cloud/README.md)에 있다.
+- VM에서 Rattle 컴파일러 부트스트랩 성공(8 vCPU, 3시간 3분, 메모리 최대 7.3 GiB). Stage 4와 5가 같다. 산출물 사본은 `D:\llm-by_using_rattle-tools\rattle-artifacts.tar.zst`.
+- `core/` 모듈 9개와 `experiments/rattle`의 `llm_policy`가 증명을 포함한 `bazel build`를 통과했다.
+- 증명된 것: 9개 모듈의 배열 범위와 정수 넘침 안전, 그리고 코드에 `ensures`로 쓴 계약. 계약은 요금 계산과 정산, base64 출력 길이, SSE 줄 분류, JSON 입력과 출력 상한 등이다.
+- 고의로 넣은 버그 9개 중 8개를 거절했다. 놓친 것은 계약이 없는 `session`의 검색이다.
+- 아직 증명하지 않은 것: SSE와 줄 분리의 조각 나눔 불변성, base64 왕복, JSON 파싱의 정확성, `store`의 encode/decode 왕복, `session`과 `router` 검색의 의미. 모듈을 묶는 실행 파일도 아직 시험용 Rust(`core/tests/driver.rs`)다.
 
-1. ~~클라우드 계정, VM, SSH 키~~: 완료(2026-12-28, Oracle Cloud, [ops/cloud/README.md](../ops/cloud/README.md) 맨 위). 첫 부트스트랩은 `rattle-bootstrap` 단계에서 VM을 멈춰 중단됐다.
-2. 다음 VM 세션: 콘솔에서 `rattle-vm`을 Start하고 Claude에게 알려 준다. Claude가 `vm-run.sh`로 부트스트랩을 이어 하고, 검증이 끝나면 VM의 OS가 꺼진다. 요금을 멈추려면 콘솔에서 Stop을 눌러야 한다.
+### 사용자가 할 일
+
+1. ~~클라우드 계정, VM, SSH 키~~: 완료(2026-12-28, Oracle Cloud, [ops/cloud/README.md](../ops/cloud/README.md) 맨 위). 부트스트랩도 끝났다.
+2. 다음 VM 세션: 콘솔에서 `rattle-vm`을 Start하고 Claude에게 알려 준다. 부트스트랩은 다시 하지 않는다. 작업이 끝나면 콘솔에서 Stop을 누른다(OS만 꺼지면 요금이 멈추지 않는다).
 3. (선택) 예산 알림을 건다(Billing → Budgets).
 4. (선택) 지출 상한을 조정한다. `data/models.json`에 OpenRouter 공개 목록의 단가(2026-12-28)와 `spend_limit` 5달러(5,000,000 마이크로달러)를 넣었다. 단가가 바뀌면 같이 고친다.
 5. (선택) 실제 모델 호출을 시험하려면 `secrets/openrouter.key`에 OpenRouter 키를 넣는다. 저장소에는 올라가지 않는다. `data/models.json`의 모델 ID도 그때 확인한다.
 
-VM이 생기면 할 일 (Claude·Codex):
+다음 증명 작업:
 
-1. VM에서 부트스트랩, 공식 `tests/programs/cat` 빌드
-2. `experiments/rattle/check.sh check`, `full`과 `core/check.sh full`로 명세와 계약 검사
-3. 첫 미해결 목표부터 증명. 고의로 망가뜨린 구현이 거절되는지도 확인한다.
-4. bootstrap.sh의 bazelisk sha256이 공식 릴리스 값과 같은지 확인
+1. `session` 검색과 `store` 왕복의 계약
+2. SSE와 줄 분리의 조각 나눔 불변성
+3. 모듈을 묶는 Rattle 실행 파일
 
 완료 기준: 위 결과를 `docs/spikes.md`에 기록. VM이 준비되기 전에는 로컬 방식으로 Phase 1을 진행한다.
 
