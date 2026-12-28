@@ -241,7 +241,7 @@ docs/
 나머지는 모두 VM이 있어야 진행된다. 순서는 [ops/cloud/README.md](../ops/cloud/README.md)에 있다.
 
 1. ~~클라우드 계정, VM, SSH 키~~: 완료(2026-12-28, Oracle Cloud, [ops/cloud/README.md](../ops/cloud/README.md) 맨 위). 첫 부트스트랩은 `rattle-bootstrap` 단계에서 VM을 멈춰 중단됐다.
-2. 다음 VM 세션: 콘솔에서 `rattle-vm`을 Start하고 Claude에게 알려 준다. Claude가 `vm-run.sh`로 부트스트랩을 이어 하고, 검증이 끝나면 VM이 스스로 꺼진다.
+2. 다음 VM 세션: 콘솔에서 `rattle-vm`을 Start하고 Claude에게 알려 준다. Claude가 `vm-run.sh`로 부트스트랩을 이어 하고, 검증이 끝나면 VM의 OS가 꺼진다. 요금을 멈추려면 콘솔에서 Stop을 눌러야 한다.
 3. (선택) 예산 알림을 건다(Billing → Budgets).
 4. (선택) 지출 상한을 조정한다. `data/models.json`에 OpenRouter 공개 목록의 단가(2026-12-28)와 `spend_limit` 5달러(5,000,000 마이크로달러)를 넣었다. 단가가 바뀌면 같이 고친다.
 5. (선택) 실제 모델 호출을 시험하려면 `secrets/openrouter.key`에 OpenRouter 키를 넣는다. 저장소에는 올라가지 않는다. `data/models.json`의 모델 ID도 그때 확인한다.
