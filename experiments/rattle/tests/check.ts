@@ -17,6 +17,9 @@ mkdirSync(resolve(work, "src"));
 copyFileSync("specs/Lib.antt", resolve(work, "policy/src/Lib.antt"));
 copyFileSync("tests/Laws.antt", resolve(work, "src/Lib.antt"));
 writeFileSync(resolve(work, "antt-project.json"), JSON.stringify(project));
+// A mounted project needs its own project file.
+writeFileSync(resolve(work, "policy/antt-project.json"),
+  JSON.stringify({ ...project, name: "Policy", mounts: { ...project.mounts, Policy: "." } }));
 
 function antt(...args: string[]) {
   return execFileSync("antt", args, { cwd: work, encoding: "utf8", timeout: 180000,
@@ -40,7 +43,7 @@ assert.equal(prices.replaceAll(" ", ""), "(" + results.map(x => x.hold).join(","
 console.log("AnTT prices matched the host process", prices);
 
 // Use the upstream standard library for standalone specs, without generated targets.
-const libraries = ["lines", "base64", "json", "sse", "provider"].map(name => "../../core/" + name);
+const libraries = ["lines", "base64", "json", "sse", "provider", "session", "router", "budget", "store"].map(name => "../../core/" + name);
 for (const dir of libraries) {
   copyFileSync(dir + "/specs/Lib.antt", src);
   antt("check", "--no-cache", "-j", "1", "src");

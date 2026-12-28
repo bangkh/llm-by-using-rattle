@@ -1,22 +1,21 @@
 from Prim.Native.Nat use ℕ, ◌-◌
 from native.Bool use eqb
 from native.List use get_or, length
-from std.Bool use Bool, cond, true, false
+from std.Bool use Bool, cond, false, ◌&&◌
 from std.List use List, [], ◌∷◌
 
 -- Line kinds: 0 blank, 1 comment (":"), 2 "data:", 3 any other field.
 abbrev pub is_data : List ℕ → Bool
-is_data (100 ∷ 97 ∷ 116 ∷ 97 ∷ 58 ∷ _) = true
+is_data (d ∷ a ∷ t ∷ a2 ∷ colon ∷ _) =
+  eqb d 100 && (eqb a 97 && (eqb t 116 && (eqb a2 97 && eqb colon 58)))
 is_data _ = false
 
 abbrev pub kind : List ℕ → ℕ
 kind [] = 0
-kind (58 ∷ _) = 1
-kind line = cond (is_data line) 2 3
+kind (first ∷ rest) = cond (eqb first 58) 1 (cond (is_data (first ∷ rest)) 2 3)
 
 abbrev pub value_start : List ℕ → ℕ
-value_start (_ ∷ _ ∷ _ ∷ _ ∷ _ ∷ 32 ∷ _) = 6
-value_start (_ ∷ _ ∷ _ ∷ _ ∷ _ ∷ _) = 5
+value_start (_ ∷ _ ∷ _ ∷ _ ∷ _ ∷ next ∷ _) = cond (eqb next 32) 6 5
 value_start line = length line
 
 abbrev pub trimmed_len : List ℕ → ℕ
