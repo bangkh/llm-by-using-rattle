@@ -6,6 +6,7 @@
   "scripts": {
     "start": "node shell/src/main.ts",
     "local": "node shell/dev/local.ts",
+    "local:rattle": "wsl.exe -d Ubuntu --exec true && node shell/dev/local.ts --core wsl.exe -d Ubuntu --exec /mnt/d/llm-by_using_rattle-tools/bin/llm-core-rattle --data data --models data/models.json",
     "fake-provider": "node shell/dev/fake-provider.ts",
     "test": "node --test \"shell/tests/*.test.ts\"",
     "test:conformance": "node --test shell/tests/conformance.test.ts"

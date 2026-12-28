@@ -1,8 +1,8 @@
 load("@rattle//bazel:rules.bzl", "rattle_binary")
 
 # The parsers and decisions are proved libraries. This program joins them with files, stdin and stdout,
-# in the Rust dialect: overflow and bad
-# indices panic, so it needs no contracts of its own.
+# in the Rust dialect: overflow and bad indices
+# panic. Its goals are the preconditions of the libraries it calls.
 rattle_binary(
     name = "llm_core",
     deps = [

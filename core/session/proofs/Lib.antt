@@ -1,6 +1,19 @@
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 
-from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Lemmas.Auto use auto, with_elements
+from native.List use elements
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, has_some
+from Rattle.session.crate.needs use
+    impl-Session-find-returns-clause-miss-goal, impl-Session-of_chat-returns-clause-miss-goal
 
-pub ruleset default_tactic = (auto)
+pub ruleset default_tactic = (auto, with_elements)
+
+-- Past the last entry there is no item, and the invariant covers every entry before it.
+pub impl-Session-find-returns-clause-miss {𝓁} : impl-Session-find-returns-clause-miss-goal {𝓁}
+impl-Session-find-returns-clause-miss known i t _ found same =
+  grind (elements, at_bound, has_some, known.loop-i.invariant i t, found, same)
+
+pub impl-Session-of_chat-returns-clause-miss {𝓁} : impl-Session-of_chat-returns-clause-miss-goal {𝓁}
+impl-Session-of_chat-returns-clause-miss known i t _ found same =
+  grind (elements, at_bound, has_some, known.loop-i.invariant i t, found, same)

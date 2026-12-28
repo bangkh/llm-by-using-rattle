@@ -1,0 +1,17 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from RattleGenerated.Prelude use Some, ℕ, ◌≡◌, ◌≢◌, ◌<◌
+from native.List use get_elem?
+from Rattle.session.types use Transfer
+from Rattle.session.crate.given use impl-Session-find-given, impl-Session-of_chat-given
+
+abbrev pub impl-Session-find {𝓁} : impl-Session-find-given {𝓁, _}
+impl-Session-find = record {
+  loop-i = λ now. (j : ℕ) (t : Transfer) → j < now.i → get_elem? now.self.now.open j ≡ Some t → t.req ≢ now.req.now;
+}
+
+abbrev pub impl-Session-of_chat {𝓁} : impl-Session-of_chat-given {𝓁, _}
+impl-Session-of_chat = record {
+  loop-i = λ now. (j : ℕ) (t : Transfer) → j < now.i → get_elem? now.self.now.open j ≡ Some t → t.id ≢ now.id.now;
+}

@@ -15,7 +15,7 @@ A personal research project. It is a multi-LLM chat platform whose protocol pars
 | `shell/reference-core/` | TypeScript reference core. It is the test oracle and a stand-in until the Rattle core runs | Claude |
 | `shell/tests/` | Unit, end-to-end, and core conformance tests | Claude |
 | `web/` | Static UI, display only | Claude |
-| `core/` | Rattle core modules: lines, base64, json, sse, provider (Codex); session, router, budget, store (Claude). `core/app/src/main.rs` is a host-only core built from them | shared |
+| `core/` | Rattle core modules: lines, base64, json, sse, provider (Codex); session, router, budget, store (Claude). `core/app` is the core program built from them, compiled and proved by Rattle | shared |
 | `experiments/rattle/` | Rattle feasibility experiments | Codex |
 | `fixtures/` | Recorded provider streams used by tests | shared |
 | `data/models.json` | Model list read by the core | shared |
@@ -30,6 +30,7 @@ npm run fake-provider         # local fake LLM on 127.0.0.1:8090 (separate termi
 LLM_OPENROUTER_BASE=http://127.0.0.1:8090 npm start   # UI on http://127.0.0.1:8080, no API key needed
 npm start                     # real OpenRouter; needs secrets/openrouter.key
 npm run local                 # models on this PC (Ollama on D:), no key, nothing leaves the PC in auto mode
+npm run local:rattle          # the same on the Rattle core, which runs in WSL and needs more memory
 ```
 
 In PowerShell, set the variable first: `$env:LLM_OPENROUTER_BASE="http://127.0.0.1:8090"; npm start`.
@@ -41,7 +42,9 @@ node shell/src/main.ts --core /path/to/core --data data --models data/models.jso
 CORE_CMD='["/path/to/core"]' npm run test:conformance
 ```
 
-The Rust core built from `core/` (rustc on contract-stripped copies, so no Rattle verdict yet) runs in WSL:
+`npm run local:rattle` runs `llm-core-rattle` in WSL Ubuntu, from `D:\llm-by_using_rattle-tools\bin`. The shell, the API key and Ollama stay on Windows, and the core only sees its pipe and `data/`. `core/check.sh full` builds that file on a machine with 16 GB or more. The two cores keep separate logs in `data/`, so conversations do not carry over.
+
+Without the Rattle compiler, rustc can build contract-stripped copies of `core/` for quick tests in WSL. That build has no verdict:
 
 ```
 bash core/check.sh host          # module tests

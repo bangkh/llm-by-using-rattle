@@ -27,7 +27,7 @@ case ${1:-host} in
     echo 'Local rustc build, contracts excluded. No Rattle verdict.'
     flags=(--edition=2024 -C overflow-checks=yes -C debug-assertions=yes -A dead_code -L "$work")
     for name in "${modules[@]}"; do
-      sed -E '/^#!\[targets/d; /^#\[total\]$/d; /^#\[derive\(Drop\)\]$/d; /^ *ensures /d; /^ *requires /d' \
+      sed -E '/^#!\[targets/d; /^#\[total\]$/d; /^#\[derive\(Drop\)\]$/d; /^ *ensures /d; /^ *requires /d; /^ghost /d' \
         "$name/src/lib.rt" > "$work/$name.rs"
       rustc "${flags[@]}" --crate-type lib "$work/$name.rs" --out-dir "$work"
       flags+=(--extern "$name=$work/lib$name.rlib")

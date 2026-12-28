@@ -5,6 +5,8 @@
 
 use provider::Reply;
 
+ghost { from native.List use get_elem? as item_at };
+
 #[derive(Drop)]
 pub struct Transfer {
     pub id: String,
@@ -40,7 +42,17 @@ impl Session {
         self.open.push(t);
     }
 
-    pub fn find(&self, req: &str) -> Option<usize> {
+    pub fn len(&self) -> usize
+        ensures { result ≡ length self.now.open }
+    {
+        self.open.len()
+    }
+
+    pub fn find(&self, req: &str) -> Option<usize>
+        ensures hit { (i : ℕ) (t : types.Transfer) → result ≡ Some i → item_at self.now.open i ≡ Some t → t.req ≡ req.now }
+        ensures miss { (i : ℕ) (t : types.Transfer) → result ≡ None → item_at self.now.open i ≡ Some t → t.req ≢ req.now }
+        ensures inside { (i : ℕ) → result ≡ Some i → i < length self.now.open }
+    {
         let mut i = 0;
         while i < self.open.len() {
             if self.open[i].req.as_str() == req {
@@ -52,7 +64,11 @@ impl Session {
     }
 
     // The first open request of a chat, for cancel and duplicate ids.
-    pub fn of_chat(&self, id: &str) -> Option<usize> {
+    pub fn of_chat(&self, id: &str) -> Option<usize>
+        ensures hit { (i : ℕ) (t : types.Transfer) → result ≡ Some i → item_at self.now.open i ≡ Some t → t.id ≡ id.now }
+        ensures miss { (i : ℕ) (t : types.Transfer) → result ≡ None → item_at self.now.open i ≡ Some t → t.id ≢ id.now }
+        ensures inside { (i : ℕ) → result ≡ Some i → i < length self.now.open }
+    {
         let mut i = 0;
         while i < self.open.len() {
             if self.open[i].id.as_str() == id {

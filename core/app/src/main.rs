@@ -239,6 +239,7 @@ impl Core {
                 continue;
             };
             let price = price(config).ok_or(io::ErrorKind::InvalidData)?;
+            assert!(price.0 <= budget::MAX_PRICE && price.1 <= budget::MAX_PRICE);
             let cost = budget::quote(clamp32(prompt as u64), budget::OUTPUT_RESERVE as u32, price.0, price.1);
             // A free request always runs, even after an overrun.
             if let (Some(limit), true) = (self.limit, cost > 0) {
@@ -280,7 +281,10 @@ impl Core {
     }
 
     fn finish(&mut self, i: usize, code: Option<&str>, abort: bool) -> io::Result<()> {
-        let t = self.pending.take(i);
+        assert!(i < self.pending.len());
+        let mut t = self.pending.take(i);
+        // price() admits nothing above this, and budget::quote is proved only up to it.
+        assert!(t.price.0 <= budget::MAX_PRICE && t.price.1 <= budget::MAX_PRICE);
         // Charge fails closed: nothing only when the provider answered with a non-200 status; the quoted
         // usage when done with usage; else (no usage, cancel, http_fail, stream error) the whole hold.
         let refused = t.status != 0 && t.status != 200;
@@ -295,7 +299,7 @@ impl Core {
         if abort { emit(obj!("t"=>text("http_abort"), "req"=>text(&t.req)))?; }
         if !t.reply.text.is_empty() && self.conversations.iter().any(|c| c.name == t.conv) {
             self.record(obj!("conv"=>Text(t.conv), "msg"=>obj!("role"=>text("assistant"), "model"=>text(&t.model),
-                "primary"=>Bool(t.primary), "partial"=>Bool(code.is_some()), "text"=>Text(t.reply.text))))?;
+                "primary"=>Bool(t.primary), "partial"=>Bool(code.is_some()), "text"=>Text(std::mem::take(&mut t.reply.text)))))?;
         }
         if let Some(reason) = code { return error(Some(&t.id), Some(&t.model), reason); }
         emit(obj!("t"=>text("done"), "id"=>Text(t.id), "model"=>Text(t.model),
@@ -303,7 +307,8 @@ impl Core {
     }
 
     fn http(&mut self, kind: &str, m: &Value) -> io::Result<()> {
-        let Some(i) = field(m, "req").and_then(|r| self.pending.find(r)) else { return Ok(()); };
+        let Some(req) = field(m, "req") else { return Ok(()); };
+        let Some(i) = self.pending.find(req) else { return Ok(()); };
         let t = self.pending.get(i);
         let mut pieces = Vec::new();
         let result = match kind {
