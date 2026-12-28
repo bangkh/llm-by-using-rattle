@@ -3,7 +3,7 @@
 // Usage: node main.ts --data <dir> --models <models.json>
 import { appendFileSync, existsSync, mkdirSync, readFileSync, truncateSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { LineReader, decodeUtf8, encodeLine, parseJson } from "../src/jsonl.ts";
+import { LineReader, MAX_LINE, decodeUtf8, encodeLine, parseJson } from "../src/jsonl.ts";
 import { MAX_RAW_CHUNK, PROTOCOL_VERSION } from "../src/protocol.ts";
 import { categorize } from "./router.ts";
 
@@ -224,8 +224,10 @@ function onChat(m: any) {
     const messages = context({ ...conv!, messages: history }, text, model);
     if (!messages) return finish(r, "error", "context_too_long", "message does not fit the model context");
     const body = { model: model.provider_model, messages, stream: true, max_tokens: MAX_OUTPUT_TOKENS, stream_options: { include_usage: true } };
-    // Reserve one input token per JSON byte. Provider-added tokens can still exceed this hold.
     const bytes = Buffer.from(JSON.stringify(body));
+    // core/json rejects oversized bodies during serialization, before any hold.
+    if (bytes.length > MAX_LINE) return finish(r, "error", "message_too_large", "request exceeds JSON limit");
+    // Reserve one input token per JSON byte. Provider-added tokens can still exceed this hold.
     const cost = quote(bytes.length, MAX_OUTPUT_TOKENS, model.price);
     if (!reserve(cost)) return finish(r, "error", "budget_exceeded", "spending limit reached");
     r.hold = cost;

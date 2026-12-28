@@ -442,6 +442,17 @@ test("spending cap holds the UTF-8 request body plus max output without shrinkin
   }
 });
 
+test("a request body over the JSON limit fails before the spending check", async () => {
+  const models = [{ ...PRICED.models[0], context_window: 500_000 }];
+  const { core } = await pricedCore(tempData({ models, spend_limit: 0 }));
+  try {
+    // The incoming chat fits one line. Adding the system prompt and HTTP body fields tips it over.
+    core.send({ t: "chat", id: "u1", models: ["p"], text: "x".repeat(1024 * 1024 - 128) });
+    const seen = await core.until(m => m.t === "error" || m.t === "http_request");
+    assert.equal(seen.at(-1).code, "message_too_large");
+  } finally { await core.close(); }
+});
+
 test("spending cap: a second open hold is refused, free models still run, done settles to actual usage", async () => {
   const { core } = await pricedCore();
   const first = await chat(core, "u1", ["p"]);
