@@ -223,7 +223,7 @@ docs/
 
 완료 (Codex·Claude, 2026-12-28):
 
-- Codex: `core/lines`, `base64`, `json`, `provider` 구현과 `core/tests/driver.rs` 실험 코어. 계약을 뺀 rustc 빌드가 적합성 테스트를 모두 통과한다(커밋 320377e).
+- Codex: `core/lines`, `base64`, `json`, `provider` 구현과 `core/app/src/main.rs` 실험 코어. 계약을 뺀 rustc 빌드가 적합성 테스트를 모두 통과한다(커밋 320377e).
 - `check.sh analyze` 통과(Bazel 분석만). `check.sh check`는 AnTT가 이 PC 메모리로 빌드되지 않아 보류.
 - `ops/cloud/bootstrap.sh`(Codex), `ops/cloud/README.md`(Claude) 작성. 둘 다 VM에서는 아직 실행하지 않았다.
 - 교차 검토로 두 코어의 상한을 UTF-8 바이트 기준으로 맞추고, base64와 잘못된 UTF-8 처리를 통일했다. 적합성 테스트 32개를 두 코어가 모두 통과한다.
@@ -231,7 +231,7 @@ docs/
 
 완료 (Claude, 2026-12-28, Phase 3 로컬):
 
-- `core/router`, `core/budget`, `core/store` Rattle 모듈과 명세 초안. 실험 코어(`core/tests/driver.rs`)가 이 모듈로 라우팅, 컨텍스트, 지출 상한, 로그를 처리한다.
+- `core/router`, `core/budget`, `core/store` Rattle 모듈과 명세 초안. 실험 코어(`core/app/src/main.rs`)가 이 모듈로 라우팅, 컨텍스트, 지출 상한, 로그를 처리한다.
 - 참조 코어에 지출 상한과 잘린 로그 복구를 넣었다. 두 코어가 적합성 테스트 37개를 통과하고, 라우터는 `fixtures/router.tsv` 34건에서 일치한다. 계약을 뺀 rustc 빌드이며 Rattle 증명은 아직이다.
 - `core/session`: 진행 중 요청 표. 요청은 `take`로 한 번만 빠지므로 최대 한 번 끝난다.
 - Rust 실험 코어를 실제 셸에 붙여 가짜 공급자로 종단 간 확인했다(`core/check.sh build`, 적합성과 셸 종단 간 테스트 51개 통과).
@@ -242,7 +242,7 @@ docs/
 - `core/` 모듈 9개와 `experiments/rattle`의 `llm_policy`가 증명을 포함한 `bazel build`를 통과했다.
 - 증명된 것: 9개 모듈의 배열 범위와 정수 넘침 안전, 그리고 코드에 `ensures`로 쓴 계약. 계약은 요금 계산과 정산, base64 출력 길이, SSE 줄 분류, JSON 입력과 출력 상한 등이다.
 - 고의로 넣은 버그 9개 중 8개를 거절했다. 놓친 것은 계약이 없는 `session`의 검색이다.
-- 아직 증명하지 않은 것: SSE와 줄 분리의 조각 나눔 불변성, base64 왕복, JSON 파싱의 정확성, `store`의 encode/decode 왕복, `session`과 `router` 검색의 의미. 모듈을 묶는 실행 파일도 아직 시험용 Rust(`core/tests/driver.rs`)다.
+- 아직 증명하지 않은 것: SSE와 줄 분리의 조각 나눔 불변성, base64 왕복, JSON 파싱의 정확성, `store`의 encode/decode 왕복, `session`과 `router` 검색의 의미. 모듈을 묶는 실행 파일도 아직 시험용 Rust(`core/app/src/main.rs`)다.
 
 ### 사용자가 할 일
 

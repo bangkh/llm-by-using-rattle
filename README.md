@@ -15,7 +15,7 @@ A personal research project. It is a multi-LLM chat platform whose protocol pars
 | `shell/reference-core/` | TypeScript reference core. It is the test oracle and a stand-in until the Rattle core runs | Claude |
 | `shell/tests/` | Unit, end-to-end, and core conformance tests | Claude |
 | `web/` | Static UI, display only | Claude |
-| `core/` | Rattle core modules: lines, base64, json, sse, provider (Codex); session, router, budget, store (Claude). `core/tests/driver.rs` is a host-only core built from them | shared |
+| `core/` | Rattle core modules: lines, base64, json, sse, provider (Codex); session, router, budget, store (Claude). `core/app/src/main.rs` is a host-only core built from them | shared |
 | `experiments/rattle/` | Rattle feasibility experiments | Codex |
 | `fixtures/` | Recorded provider streams used by tests | shared |
 | `data/models.json` | Model list read by the core | shared |

@@ -39,7 +39,7 @@ case ${1:-host} in
         "$work/$t"
       done
     else
-      cp tests/driver.rs "$work/main.rs"
+      cp app/src/main.rs "$work/main.rs"
       rustc "${flags[@]}" "$work/main.rs" -o "$work/core"
       if [[ $1 == build ]]; then
         # For the real shell: node shell/src/main.ts --core "$LAB/bin/llm-core" (run in WSL).
@@ -53,8 +53,9 @@ case ${1:-host} in
     fi
     ;;
   analyze|full)
+    root=$PWD
     mkdir "$work/module"
-    cp -r MODULE.bazel "${modules[@]}" "$work/module/"
+    cp -r MODULE.bazel app "${modules[@]}" "$work/module/"
     ln -s "$RATTLE_SRC" "$work/module/upstream"
     cd "$work/module"
     args=(--repository_cache="$LAB/bazel-repos/v1")
@@ -77,7 +78,13 @@ case ${1:-host} in
         echo "GOALS $name exit=$code open=$(grep -c '^    goal' "$LAB/logs/goals/$name.log" || true)"
       done
     fi
-    "${start[@]}" build --keep_going "${args[@]}" "${modules[@]/#///}"
+    "${start[@]}" build --keep_going "${args[@]}" "${modules[@]/#///}" //app:llm_core
+    if [[ $1 == full ]]; then
+      # The verified program itself, against the protocol and the shell.
+      install -Dm755 bazel-bin/app/llm_core "$LAB/bin/llm-core-rattle"
+      cd "$root"
+      CORE_CMD="[\"$LAB/bin/llm-core-rattle\"]" node --test ../shell/tests/conformance.test.ts ../shell/tests/shell.test.ts
+    fi
     ;;
   *) echo 'Expected host, conformance, build, analyze or full' >&2; exit 2 ;;
 esac

@@ -1,5 +1,5 @@
-// Host-only protocol experiment. The parser modules are compiled from the .rt files.
-// The harness uses Rust I/O; state lives in --data/log.bin as core/store frames.
+// The core process: joins the proved modules with files, stdin and stdout (docs/core-protocol.md).
+// core/check.sh also compiles it with rustc on contract-stripped modules. State lives in --data/log.bin as core/store frames.
 use json::Value::{self, Array, Bool, Number, Object, Text};
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
