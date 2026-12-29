@@ -74,7 +74,7 @@ TypeScript가 짧은 것은 JSON과 base64를 직접 만들지 않아서이기�
 
 ## 다시 재기
 
-Rust의 `-O` musl 빌드와 버그를 심는 스크립트는 저장소에 없다. 아래로는 속도 표의 Rattle과 TypeScript 열만 다시 잴 수 있다.
+원래 실험에 쓰인 Rust의 `-O` musl 빌드와 버그 삽입 스크립트는 남아 있지 않다. 새 측정에 사용할 재구성 스크립트와 세 코어 비교 절차는 [재현 가이드](../experiments/benchmarks/README.md)를 참고한다. 새 결과를 위의 역사적 수치로 간주하지 않는다. 아래로도 Rattle과 TypeScript 열을 다시 잴 수 있다.
 
 Linux에서, 프로그램과 `LLM_TMP`를 같은 Linux 디스크에 두고 실행한다.
 

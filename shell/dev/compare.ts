@@ -3,10 +3,21 @@
 // Put the programs and LLM_TMP on the same Linux disk: /mnt drives in WSL are slow and would skew the start time.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { cpus, release } from "node:os";
 import { CoreDriver, feed, tempData } from "../tests/core-driver.ts";
 
-const ROUNDS = 7, CHATS = 300, EVENTS = 20_000, WAIT = 120_000;
-const cores: Record<string, string[]> = JSON.parse(process.argv[2]);
+function count(name: string, fallback: number) {
+  const n = Number(process.env[name] ?? fallback);
+  if (!Number.isSafeInteger(n) || n < 1) throw new Error(name + " must be a positive integer");
+  return n;
+}
+const ROUNDS = count("BENCH_ROUNDS", 7), CHATS = count("BENCH_CHATS", 300),
+  EVENTS = count("BENCH_EVENTS", 20_000), WAIT = 120_000;
+const cores: Record<string, string[]> = JSON.parse(process.argv[2] ?? "{}");
+if (!cores || Array.isArray(cores) || typeof cores !== "object" || !Object.keys(cores).length ||
+    Object.values(cores).some(c => !Array.isArray(c) || !c.length || c.some(x => typeof x !== "string" || !x.length))) {
+  throw new Error("Provide a JSON object of named nonempty command arrays");
+}
 const event = (o: object) => `data: ${JSON.stringify(o)}\n\n`;
 const delta = (content: string) => event({ choices: [{ delta: { content } }] });
 const END = event({ choices: [], usage: { prompt_tokens: 10, completion_tokens: 20 } }) + "data: [DONE]\n\n";
@@ -45,19 +56,27 @@ async function run() {
   return { "start ms": start, "idle MiB": idle, "ms per short chat": chats / CHATS, "long answer ms": stream, "peak MiB": peak, "restart with log ms": replay };
 }
 
-const results: Record<string, Awaited<ReturnType<typeof run>>[]> = {};
+const results: Record<string, Awaited<ReturnType<typeof run>>[]> = Object.create(null);
+const entries = Object.entries(cores);
 // The first round only warms the disk cache.
 for (let i = 0; i <= ROUNDS; i++) {
-  for (const [name, cmd] of Object.entries(cores)) {
-    process.env.CORE_CMD = JSON.stringify(cmd);
+  // Rotate the first core each round to reduce systematic ordering effects.
+  for (let j = 0; j < entries.length; j++) {
+    const [name, cmd] = entries[(i + j) % entries.length];
+    // CoreDriver intentionally starts children with an empty environment.
+    process.env.CORE_CMD = JSON.stringify(cmd[0] === "node" ? [process.execPath, ...cmd.slice(1)] : cmd);
     const r = await run();
     if (i) (results[name] ??= []).push(r);
   }
 }
-for (const [name, rs] of Object.entries(results)) {
+if (process.argv.includes("--json")) {
+  console.log(JSON.stringify({ rounds: ROUNDS, chats: CHATS, events: EVENTS, node: process.version,
+    platform: process.platform, arch: process.arch, kernel: release(), cpu: cpus()[0]?.model,
+    commands: cores, samples: results }, null, 2));
+} else for (const [name, rs] of Object.entries(results)) {
   console.log(name);
   for (const key of Object.keys(rs[0]) as (keyof typeof rs[0])[]) {
     const v = rs.map(r => r[key]).sort((a, b) => a - b);
-    console.log(`  ${key}: median ${v[v.length >> 1].toFixed(2)} (min ${v[0].toFixed(2)}, max ${v.at(-1)!.toFixed(2)})`);
+    console.log(`  ${key}: median ${((v[(v.length - 1) >> 1] + v[v.length >> 1]) / 2).toFixed(2)} (min ${v[0].toFixed(2)}, max ${v.at(-1)!.toFixed(2)})`);
   }
 }
