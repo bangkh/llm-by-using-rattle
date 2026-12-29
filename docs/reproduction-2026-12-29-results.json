@@ -1,0 +1,356 @@
+{
+  "commit": "048c7cf91d2f1d106bf03b2ac8bbfc515b7c8674",
+  "date": "2026-12-29",
+  "proof_build": "pass",
+  "rattle_tests": {
+    "total": 63,
+    "passed": 63,
+    "failed": 0
+  },
+  "comparison": {
+    "rounds": 7,
+    "chats": 300,
+    "events": 20000,
+    "node": "v24.13.0",
+    "platform": "linux",
+    "arch": "x64",
+    "kernel": "7.0.0-1020-oracle",
+    "cpu": "AMD EPYC 9J14 96-Core Processor",
+    "samples": {
+      "rust-musl": [
+        {
+          "start ms": 1.9273139999999103,
+          "idle MiB": 0.56640625,
+          "ms per short chat": 0.09684212666666667,
+          "long answer ms": 77.785798,
+          "peak MiB": 1.25,
+          "restart with log ms": 4.5201829999999745
+        },
+        {
+          "start ms": 1.6462819999999283,
+          "idle MiB": 0.56640625,
+          "ms per short chat": 0.09462955000000041,
+          "long answer ms": 81.69616100000007,
+          "peak MiB": 1.23046875,
+          "restart with log ms": 4.562106000000085
+        },
+        {
+          "start ms": 1.8135480000000825,
+          "idle MiB": 0.5625,
+          "ms per short chat": 0.09505310333333455,
+          "long answer ms": 79.68217000000004,
+          "peak MiB": 1.2421875,
+          "restart with log ms": 4.888416000000234
+        },
+        {
+          "start ms": 1.8509149999999863,
+          "idle MiB": 0.5625,
+          "ms per short chat": 0.09370539333333303,
+          "long answer ms": 77.0294729999996,
+          "peak MiB": 1.25,
+          "restart with log ms": 4.788112000000183
+        },
+        {
+          "start ms": 2.273595000000114,
+          "idle MiB": 0.55859375,
+          "ms per short chat": 0.09525861333333371,
+          "long answer ms": 84.9412769999999,
+          "peak MiB": 1.1171875,
+          "restart with log ms": 4.791867000000366
+        },
+        {
+          "start ms": 1.8307939999995142,
+          "idle MiB": 0.5625,
+          "ms per short chat": 0.09376785666666668,
+          "long answer ms": 77.21802299999945,
+          "peak MiB": 1.234375,
+          "restart with log ms": 4.79015199999958
+        },
+        {
+          "start ms": 1.8794479999996838,
+          "idle MiB": 0.5546875,
+          "ms per short chat": 0.09932562333333105,
+          "long answer ms": 76.73310800000036,
+          "peak MiB": 1.23828125,
+          "restart with log ms": 4.803359999999884
+        }
+      ],
+      "rust-gnu": [
+        {
+          "start ms": 1.9820079999999507,
+          "idle MiB": 2.2109375,
+          "ms per short chat": 0.08355112,
+          "long answer ms": 59.93533200000002,
+          "peak MiB": 2.97265625,
+          "restart with log ms": 4.3666370000000825
+        },
+        {
+          "start ms": 1.9521819999999934,
+          "idle MiB": 2.2109375,
+          "ms per short chat": 0.07433600999999954,
+          "long answer ms": 57.97491600000012,
+          "peak MiB": 3.07421875,
+          "restart with log ms": 4.4630449999999655
+        },
+        {
+          "start ms": 2.262738999999783,
+          "idle MiB": 2.21484375,
+          "ms per short chat": 0.07397412666666696,
+          "long answer ms": 57.300522999999885,
+          "peak MiB": 3.07421875,
+          "restart with log ms": 4.654896999999892
+        },
+        {
+          "start ms": 2.194343000000117,
+          "idle MiB": 2.2109375,
+          "ms per short chat": 0.07292574999999943,
+          "long answer ms": 58.052668999999696,
+          "peak MiB": 3.07421875,
+          "restart with log ms": 4.675887999999759
+        },
+        {
+          "start ms": 2.218680999999833,
+          "idle MiB": 2.21484375,
+          "ms per short chat": 0.07384379333333375,
+          "long answer ms": 58.78956199999993,
+          "peak MiB": 3.07421875,
+          "restart with log ms": 4.785156999999799
+        },
+        {
+          "start ms": 2.2614260000000286,
+          "idle MiB": 2.21484375,
+          "ms per short chat": 0.07316906333333312,
+          "long answer ms": 57.59875899999997,
+          "peak MiB": 3.07421875,
+          "restart with log ms": 4.6887659999997595
+        },
+        {
+          "start ms": 2.1915570000001026,
+          "idle MiB": 2.20703125,
+          "ms per short chat": 0.07322288333333139,
+          "long answer ms": 57.667521999999735,
+          "peak MiB": 3.0703125,
+          "restart with log ms": 4.823652000000038
+        }
+      ],
+      "typescript": [
+        {
+          "start ms": 64.54162800000006,
+          "idle MiB": 77.80078125,
+          "ms per short chat": 0.22549001000000052,
+          "long answer ms": 111.13831000000005,
+          "peak MiB": 99.52734375,
+          "restart with log ms": 67.34760400000005
+        },
+        {
+          "start ms": 64.157962,
+          "idle MiB": 77.23828125,
+          "ms per short chat": 0.2273957500000006,
+          "long answer ms": 112.77535399999988,
+          "peak MiB": 99.8046875,
+          "restart with log ms": 67.32846700000005
+        },
+        {
+          "start ms": 62.593165,
+          "idle MiB": 77.00390625,
+          "ms per short chat": 0.22604787666666654,
+          "long answer ms": 112.38344099999995,
+          "peak MiB": 99.6171875,
+          "restart with log ms": 65.6670009999998
+        },
+        {
+          "start ms": 63.802548000000115,
+          "idle MiB": 77.7578125,
+          "ms per short chat": 0.22101551999999933,
+          "long answer ms": 113.1764149999999,
+          "peak MiB": 99.796875,
+          "restart with log ms": 68.66528400000016
+        },
+        {
+          "start ms": 64.34071300000005,
+          "idle MiB": 77.73828125,
+          "ms per short chat": 0.22307379333333302,
+          "long answer ms": 109.82796300000018,
+          "peak MiB": 99.62109375,
+          "restart with log ms": 64.93384199999991
+        },
+        {
+          "start ms": 63.34022199999981,
+          "idle MiB": 76.46875,
+          "ms per short chat": 0.22392897666666764,
+          "long answer ms": 109.33879300000035,
+          "peak MiB": 98.73046875,
+          "restart with log ms": 67.5327470000002
+        },
+        {
+          "start ms": 64.55411499999991,
+          "idle MiB": 77.671875,
+          "ms per short chat": 0.22586385999999947,
+          "long answer ms": 110.11647499999981,
+          "peak MiB": 99.23828125,
+          "restart with log ms": 66.71793999999954
+        }
+      ],
+      "rattle": [
+        {
+          "start ms": 1.9105990000000475,
+          "idle MiB": 0.44921875,
+          "ms per short chat": 0.07316537333333296,
+          "long answer ms": 50.92388099999994,
+          "peak MiB": 1.484375,
+          "restart with log ms": 3.732252000000017
+        },
+        {
+          "start ms": 1.976067999999941,
+          "idle MiB": 0.4453125,
+          "ms per short chat": 0.07251150666666642,
+          "long answer ms": 50.19741299999987,
+          "peak MiB": 1.48046875,
+          "restart with log ms": 3.803519000000051
+        },
+        {
+          "start ms": 2.161754000000201,
+          "idle MiB": 0.44921875,
+          "ms per short chat": 0.07967612333333364,
+          "long answer ms": 53.117401999999856,
+          "peak MiB": 1.484375,
+          "restart with log ms": 4.024910000000091
+        },
+        {
+          "start ms": 1.8924200000001292,
+          "idle MiB": 0.4453125,
+          "ms per short chat": 0.08013870666666661,
+          "long answer ms": 51.221156000000065,
+          "peak MiB": 1.48046875,
+          "restart with log ms": 4.0335110000000896
+        },
+        {
+          "start ms": 2.2317299999999705,
+          "idle MiB": 0.4453125,
+          "ms per short chat": 0.08118978666666711,
+          "long answer ms": 49.895258999999896,
+          "peak MiB": 1.48046875,
+          "restart with log ms": 4.154364999999871
+        },
+        {
+          "start ms": 2.307926999999836,
+          "idle MiB": 0.44921875,
+          "ms per short chat": 0.07309641333333275,
+          "long answer ms": 50.02755200000047,
+          "peak MiB": 1.484375,
+          "restart with log ms": 4.116657999999916
+        },
+        {
+          "start ms": 2.299653999999464,
+          "idle MiB": 0.44921875,
+          "ms per short chat": 0.07309027666666527,
+          "long answer ms": 50.018857999999454,
+          "peak MiB": 1.484375,
+          "restart with log ms": 4.184570999999778
+        }
+      ]
+    }
+  },
+  "mutations": [
+    {
+      "case": "baseline",
+      "rust_compile": "pass",
+      "host_tests": "pass",
+      "state_tests": "pass",
+      "protocol_tests": "pass",
+      "rattle_build": "pass"
+    },
+    {
+      "case": "store-overflow",
+      "rust_compile": "pass",
+      "host_tests": "pass",
+      "state_tests": "failed",
+      "protocol_tests": "failed",
+      "rattle_build": "failed"
+    },
+    {
+      "case": "base64-early-end",
+      "rust_compile": "pass",
+      "host_tests": "failed",
+      "state_tests": "pass",
+      "protocol_tests": "failed",
+      "rattle_build": "failed"
+    },
+    {
+      "case": "base64-wrong-digit",
+      "rust_compile": "pass",
+      "host_tests": "failed",
+      "state_tests": "pass",
+      "protocol_tests": "failed",
+      "rattle_build": "failed"
+    },
+    {
+      "case": "json-input-limit",
+      "rust_compile": "pass",
+      "host_tests": "failed",
+      "state_tests": "pass",
+      "protocol_tests": "pass",
+      "rattle_build": "failed"
+    },
+    {
+      "case": "json-out-of-bounds",
+      "rust_compile": "pass",
+      "host_tests": "failed",
+      "state_tests": "pass",
+      "protocol_tests": "failed",
+      "rattle_build": "failed"
+    },
+    {
+      "case": "sse-empty-line",
+      "rust_compile": "pass",
+      "host_tests": "failed",
+      "state_tests": "pass",
+      "protocol_tests": "failed",
+      "rattle_build": "failed"
+    },
+    {
+      "case": "session-skip",
+      "rust_compile": "pass",
+      "host_tests": "pass",
+      "state_tests": "failed",
+      "protocol_tests": "failed",
+      "rattle_build": "failed"
+    },
+    {
+      "case": "session-wrong-field",
+      "rust_compile": "pass",
+      "host_tests": "pass",
+      "state_tests": "failed",
+      "protocol_tests": "failed",
+      "rattle_build": "failed"
+    },
+    {
+      "case": "session-invert",
+      "rust_compile": "pass",
+      "host_tests": "pass",
+      "state_tests": "failed",
+      "protocol_tests": "failed",
+      "rattle_build": "failed"
+    },
+    {
+      "case": "router-lowercase",
+      "rust_compile": "pass",
+      "host_tests": "pass",
+      "state_tests": "failed",
+      "protocol_tests": "pass",
+      "rattle_build": "failed"
+    }
+  ],
+  "proof_rejections": {
+    "store-overflow": "error: `adler32` has goals that its tactic doesn't prove",
+    "base64-early-end": "error: `encode` has goals that its tactic doesn't prove",
+    "base64-wrong-digit": "error: `digit` has goals that its tactic doesn't prove",
+    "json-input-limit": "error: `parse` has goals that its tactic doesn't prove",
+    "json-out-of-bounds": "error: `value` has goals that its tactic doesn't prove",
+    "sse-empty-line": "error: `kind` has goals that its tactic doesn't prove",
+    "session-skip": "error: `impl-Session-find` has goals that its tactic doesn't prove",
+    "session-wrong-field": "error: `impl-Session-find` has goals that its tactic doesn't prove",
+    "session-invert": "error: `impl-Session-find` has goals that its tactic doesn't prove",
+    "router-lowercase": "error: `lower` has goals that its tactic doesn't prove"
+  }
+}
