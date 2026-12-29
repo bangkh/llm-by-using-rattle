@@ -53,17 +53,3 @@ pub fn reserve(limit: u64, used: u64, cost: u64) -> bool
 {
     used <= limit && cost <= limit - used
 }
-
-// (charged against the hold, hold released, cost above the hold).
-#[total]
-pub fn settle(held: u64, actual: u64) -> (u64, u64, u64)
-    ensures { result ≡ specs.settle held actual }
-    ensures hold { result.0 + result.1 ≡ held }
-    ensures invoice { result.0 + result.2 ≡ actual }
-{
-    if actual <= held {
-        (actual, held - actual, 0)
-    } else {
-        (held, 0, actual - held)
-    }
-}

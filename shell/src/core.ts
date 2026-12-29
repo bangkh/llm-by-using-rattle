@@ -8,6 +8,8 @@ import { PROTOCOL_VERSION, validate, type CoreMessage, type ModelInfo } from "./
 export const MAX_PENDING_BYTES = 8 * 1024 * 1024;
 export const MAX_FORCED_BYTES = 64 * 1024 * 1024;
 const READY_TIMEOUT_MS = 10_000;
+// Generous: with a local model loaded, this PC swaps and even a healthy core can be slow for seconds.
+const ANSWER_TIMEOUT_MS = 30_000;
 
 // Runs the core as a child process and restarts it when it dies.
 // Events: "message" (CoreMessage), "ready" (models), "down" (reason).
@@ -19,9 +21,12 @@ export class Core extends EventEmitter {
   private stopped = false;
   private readonly cmd: string;
   private readonly args: string[];
+  private readonly answerMs: number;
+  private waiting: NodeJS.Timeout | undefined;
 
-  constructor(cmd: string, args: string[]) {
+  constructor(cmd: string, args: string[], answerMs = ANSWER_TIMEOUT_MS) {
     super();
+    this.answerMs = answerMs;
     this.cmd = cmd;
     this.args = args;
   }
@@ -38,6 +43,7 @@ export class Core extends EventEmitter {
     const timer = setTimeout(() => this.fail(child, "ready_timeout"), READY_TIMEOUT_MS);
 
     child.stdout!.on("data", (chunk: Buffer) => {
+      this.answered();
       for (const f of reader.push(chunk)) {
         if ("overflow" in f) { this.emit("protocol_error", "line_too_long"); continue; }
         let msg: CoreMessage | null = null;
@@ -57,6 +63,7 @@ export class Core extends EventEmitter {
     const gone = (reason: string) => {
       clearTimeout(timer);
       if (this.child !== child) return;
+      this.answered();
       this.child = null;
       this.ready = false;
       this.emit("down", reason);
@@ -75,9 +82,17 @@ export class Core extends EventEmitter {
   // Returns false when the core is not ready or its input queue is full.
   // force: response bytes for a request already in flight. Dropping one would corrupt the stream,
   // so they get the larger cap; past it the core is restarted and in-flight requests fail cleanly.
-  send(msg: object, force = false): boolean {
-    if (!this.ready) return false;
-    return this.write(msg, force);
+  // Every chat and query gets an answer at once, so a core silent for answerMs after one is hung: restart it.
+  send(msg: { t: string }, force = false): boolean {
+    const child = this.child;
+    if (!this.ready || !child || !this.write(msg, force)) return false;
+    if (!force && msg.t !== "cancel") this.waiting ??= setTimeout(() => this.fail(child, "no_answer"), this.answerMs);
+    return true;
+  }
+
+  private answered() {
+    clearTimeout(this.waiting);
+    this.waiting = undefined;
   }
 
   stop() {

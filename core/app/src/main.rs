@@ -38,8 +38,10 @@ fn send_line(mut wire: Vec<u8>) -> io::Result<()> {
     stdout.flush()
 }
 
-fn error(id: Option<&str>, model: Option<&str>, code: &str) -> io::Result<()> {
-    let mut fields = vec![("t".into(), text("error")), ("code".into(), text(code)), ("message".into(), text(code))];
+fn error(id: Option<&str>, model: Option<&str>, code: &str) -> io::Result<()> { error_with(id, model, code, code) }
+
+fn error_with(id: Option<&str>, model: Option<&str>, code: &str, message: &str) -> io::Result<()> {
+    let mut fields = vec![("t".into(), text("error")), ("code".into(), text(code)), ("message".into(), text(message))];
     if let Some(s) = id { fields.push(("id".into(), text(s))); }
     if let Some(s) = model { fields.push(("model".into(), text(s))); }
     emit(Object(fields))
@@ -64,6 +66,9 @@ fn price(model: &Value) -> Option<(u64, u64)> {
     (input <= budget::MAX_PRICE && output <= budget::MAX_PRICE).then_some((input, output))
 }
 
+// Bytes of a non-200 answer kept for the error message.
+const MAX_REFUSAL: usize = 500;
+
 fn clamp32(n: u64) -> u32 { n.min(u32::MAX as u64) as u32 }
 fn micro(n: u64) -> Value { Number(n.to_string()) }
 
@@ -75,15 +80,35 @@ struct Conversation {
     messages: Vec<Value>,
 }
 
+fn is_answer(msg: &Value) -> bool { field(msg, "role") == Some("assistant") }
+
+fn rank(msg: &Value) -> u8 {
+    let whole = if matches!(msg.get("partial"), Some(Bool(true))) { 0 } else { 2 };
+    whole + if matches!(msg.get("primary"), Some(Bool(true))) { 1 } else { 0 }
+}
+
+// One answer per user message: in compare mode a whole answer beats an interrupted one, then the primary wins.
+fn turns(messages: &[Value]) -> Vec<&Value> {
+    let mut kept: Vec<&Value> = Vec::new();
+    for msg in messages {
+        let n = kept.len();
+        if n == 0 || !is_answer(msg) || !is_answer(kept[n - 1]) {
+            kept.push(msg);
+        } else if rank(msg) > rank(kept[n - 1]) {
+            kept[n - 1] = msg;
+        }
+    }
+    kept
+}
+
 // None when the system prompt, latest message and output reserve do not fit.
 fn context(c: &Conversation, latest: &str, window: usize) -> Option<Value> {
     let system = budget::tokens(SYSTEM.len());
     let last = budget::tokens(latest.len());
     let mut room = budget::room(window, system, last, budget::OUTPUT_RESERVE)?;
     let mut items = vec![obj!("role"=>text("user"), "content"=>text(latest))];
-    for msg in c.messages.iter().rev().skip(1) {
+    for msg in turns(&c.messages).into_iter().rev().skip(1) {
         let role = field(msg, "role")?;
-        if role != "user" && !matches!(msg.get("primary"), Some(Bool(true))) { continue; }
         let body = field(msg, "text")?;
         let cost = budget::tokens(body.len());
         if cost > room { break; }
@@ -274,12 +299,16 @@ impl Core {
                 }
             }
             self.pending.add(session::Transfer { id: id.into(), req, model: model.into(), conv: conv.clone(),
-                primary: ix == 0, status: 0, reply: provider::Reply::new(), price, hold: cost });
+                primary: ix == 0, status: 0, refusal: Vec::new(), reply: provider::Reply::new(), price, hold: cost });
         }
         Ok(())
     }
 
     fn finish(&mut self, i: usize, code: Option<&str>, abort: bool) -> io::Result<()> {
+        self.finish_with(i, code, code.unwrap_or(""), abort)
+    }
+
+    fn finish_with(&mut self, i: usize, code: Option<&str>, message: &str, abort: bool) -> io::Result<()> {
         assert!(i < self.pending.len());
         let mut t = self.pending.take(i);
         // price() admits nothing above this, and budget::quote is proved only up to it.
@@ -300,7 +329,7 @@ impl Core {
             self.record(obj!("conv"=>Text(t.conv), "msg"=>obj!("role"=>text("assistant"), "model"=>text(&t.model),
                 "primary"=>Bool(t.primary), "partial"=>Bool(code.is_some()), "text"=>Text(std::mem::take(&mut t.reply.text)))))?;
         }
-        if let Some(reason) = code { return error(Some(&t.id), Some(&t.model), reason); }
+        if let Some(reason) = code { return error_with(Some(&t.id), Some(&t.model), reason, message); }
         emit(obj!("t"=>text("done"), "id"=>Text(t.id), "model"=>Text(t.model),
             "usage"=>obj!("input_tokens"=>num(t.reply.input_tokens as usize), "output_tokens"=>num(t.reply.output_tokens as usize))))
     }
@@ -312,15 +341,29 @@ impl Core {
         let mut pieces = Vec::new();
         let result = match kind {
             "http_head" => { t.status = nat(m, "status").unwrap_or(0); return Ok(()); }
-            "http_fail" => return self.finish(i, Some("provider_unreachable"), false),
+            "http_fail" => {
+                let reason = field(m, "reason").unwrap_or("failed");
+                return self.finish_with(i, Some("provider_unreachable"), reason, false);
+            }
             "http_end" if t.status != 200 => {
                 let code = format!("provider_http_{}", t.status);
-                return self.finish(i, Some(&code), false);
+                // The provider's own words tell a bad key from an empty balance.
+                let message = String::from_utf8_lossy(&t.refusal).into_owned();
+                return self.finish_with(i, Some(&code), &message, false);
             }
             "http_end" => t.reply.finish(&mut pieces),
             "http_chunk" if t.status == 200 => {
                 let Some(b64) = field(m, "b64") else { return self.finish(i, Some("bad_message"), true); };
                 t.reply.chunk(b64.as_bytes(), &mut pieces)
+            }
+            "http_chunk" => {
+                if let Some(Ok(raw)) = field(m, "b64").map(|s| base64::decode(s.as_bytes())) {
+                    for byte in raw {
+                        if t.refusal.len() >= MAX_REFUSAL { break; }
+                        t.refusal.push(byte);
+                    }
+                }
+                return Ok(());
             }
             _ => return Ok(()),
         };
@@ -405,16 +448,43 @@ fn replay(core: &mut Core) -> io::Result<()> {
                 pos = next;
             }
             store::Frame::End => return Ok(()),
-            store::Frame::Torn => {
+            // An interrupted append leaves nothing whole behind it. A whole record there means a damaged length.
+            store::Frame::Torn if !store::resumes(&log, pos) => {
                 save_tail(core.log.with_file_name("log-tails"), &log[pos..])?;
                 std::fs::OpenOptions::new().write(true).open(&core.log)?.set_len(pos as u64)?;
+                eprintln!("[core] cut an unfinished record off the log; the original bytes are in log-tails");
                 return Ok(());
             }
-            store::Frame::Corrupt => {
+            _ => {
                 return Err(io::Error::new(io::ErrorKind::InvalidData, format!("log is damaged at byte {pos}")));
             }
         }
     }
+}
+
+// The TypeScript core keeps its own log here (JSON Lines). Its spending counts toward the same cap, and a
+// hold without a settle counts in full. An unterminated tail is skipped: its request was never sent.
+fn other_spending(path: PathBuf) -> io::Result<u64> {
+    if !path.try_exists()? { return Ok(0); }
+    let bad = || io::Error::new(io::ErrorKind::InvalidData, "reference-log.jsonl is damaged");
+    let mut frames = Vec::new();
+    lines::Lines::new().push(&std::fs::read(&path)?, &mut frames);
+    let mut open: Vec<(String, u64)> = Vec::new();
+    let mut total = 0u64;
+    for frame in frames {
+        // Only a long message passes the line limit; spending records are short.
+        let Ok(line) = frame else { continue; };
+        if line.is_empty() { continue; }
+        let r = json::parse(&line).map_err(|_| bad())?;
+        let kind = field(&r, "k").ok_or_else(bad)?;
+        if kind != "hold" && kind != "settle" { continue; }
+        let req = field(&r, "req").ok_or_else(bad)?;
+        let amount = nat(&r, "micro").ok_or_else(bad)? as u64;
+        open.retain(|(q, _)| q != req);
+        if kind == "hold" { open.push((req.into(), amount)); } else { total = total.saturating_add(amount); }
+    }
+    for (_, amount) in open { total = total.saturating_add(amount); }
+    Ok(total)
 }
 
 fn main() -> io::Result<()> {
@@ -429,10 +499,17 @@ fn main() -> io::Result<()> {
         None | Some(Value::Null) => None,
         Some(_) => Some(nat(&config, "spend_limit").ok_or(io::Error::new(io::ErrorKind::InvalidData, "bad spend_limit"))? as u64),
     };
+    // Under a cap, a forgotten price must not make a paid model look free.
+    if limit.is_some() && models.iter().any(|m| field(m, "endpoint") != Some("ollama") && m.get("price").is_none()) {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "a model has no price"));
+    }
     std::fs::create_dir_all(&data)?;
     let mut core = Core { models, pending: session::Session::new(), conversations: Vec::new(), next_conv: 0,
         log: data.join("log.bin"), limit, spent: 0, held: 0, open: Vec::new() };
     if core.log.try_exists()? { replay(&mut core)?; }
+    if limit.is_some() {
+        core.spent = core.spent.saturating_add(other_spending(data.join("reference-log.jsonl"))?);
+    }
     // A request still open when the core stopped may have been billed: charge its whole hold.
     for (req, m) in std::mem::take(&mut core.open) {
         core.record(obj!("settle"=>text(&req), "micro"=>micro(m)))?;

@@ -10,7 +10,3 @@ abbrev pub quote : ℕ → ℕ → ℕ → ℕ → ℕ
 quote input output price_in price_out =
   let total = input * price_in + output * price_out in
   total / 1000000 + cond (eqb (total % 1000000) 0) 0 1
-
--- Same as experiments/rattle/specs/Lib.antt.
-abbrev pub settle : ℕ → ℕ → ℕ × ℕ × ℕ
-settle held actual = (held - (held - actual), held - actual, actual - held)

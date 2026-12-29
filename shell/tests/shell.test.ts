@@ -8,6 +8,7 @@ import { LineReader, MAX_LINE, encodeLine, parseJson } from "../src/jsonl.ts";
 import { check, overrideBase, perform, MAX_RESPONSE_BYTES, type Endpoints } from "../src/provider.ts";
 import { safePath, createShellServer } from "../src/server.ts";
 import { Core, MAX_FORCED_BYTES } from "../src/core.ts";
+import { lockData } from "../src/lock.ts";
 import { FIXTURES, coreCommand, tempData } from "./core-driver.ts";
 import { categorize } from "../reference-core/router.ts";
 
@@ -98,6 +99,33 @@ test("a core that stops reading is restarted once response bytes pass the cap", 
   core.stop();
 });
 
+test("a core that goes silent after a chat is restarted; cancel alone expects no answer", async () => {
+  const script = "process.stdout.write(JSON.stringify({t:'ready',version:'0.2',models:[]})+'\\n'); process.stdin.resume()";
+  const core = new Core(process.execPath, ["-e", script], 300);
+  core.start();
+  await new Promise(r => core.once("ready", r));
+  let downs = 0;
+  core.on("down", () => downs++);
+  core.send({ t: "cancel" });
+  await new Promise(r => setTimeout(r, 600));
+  assert.equal(downs, 0);
+  const down = new Promise(r => core.once("down", r));
+  core.send({ t: "chat" });
+  await down;
+  await new Promise(r => core.once("ready", r));
+  assert.equal(core.restarts, 1);
+  core.stop();
+});
+
+test("one data folder takes one shell at a time", async () => {
+  const { dir } = tempData();
+  const lock = await lockData(dir);
+  await assert.rejects(lockData(dir), /already uses/);
+  (await lockData(tempData().dir)).close();
+  await new Promise(r => lock.close(r));
+  (await lockData(dir)).close();
+});
+
 test("shell stops reading a response past MAX_RESPONSE_BYTES", async () => {
   const block = Buffer.alloc(1024 * 1024, 120);
   const server = createServer((_req, res) => {
@@ -118,17 +146,17 @@ test("shell stops reading a response past MAX_RESPONSE_BYTES", async () => {
 
 // ---- end to end: browser API -> shell -> reference core -> shell -> fake provider ----
 
-type Seen = { auth?: string; body?: any };
+type Seen = { auth?: string; body?: any; closed: Promise<unknown> };
 function fakeProvider(seen: Seen[]): Promise<Server> {
   const server = createServer(async (req, res) => {
     const parts: Buffer[] = [];
     for await (const c of req) parts.push(c);
     const body = JSON.parse(Buffer.concat(parts).toString("utf8"));
-    seen.push({ auth: req.headers.authorization, body });
+    seen.push({ auth: req.headers.authorization, body, closed: new Promise(r => res.on("close", r)) });
     if (body.model === "fake/redirect") { res.writeHead(302, { location: "http://example.com/" }); res.end(); return; }
     if (body.model === "fake/500") { res.writeHead(500); res.end('{"error":"boom"}'); return; }
     res.writeHead(200, { "content-type": "text/event-stream" });
-    if (body.model === "fake/slow") { res.write(BASIC.subarray(0, 120)); return; } // never ends
+    if (body.model === "fake/slow") { res.write(BASIC.subarray(0, 400)); return; } // never ends
     // Split mid-character on purpose.
     for (let i = 0; i < BASIC.length; i += 7) res.write(BASIC.subarray(i, i + 7));
     res.end();
@@ -205,14 +233,18 @@ test("e2e: client disconnect cancels the request at the core and provider", asyn
   try {
     await new Promise<void>((res, rej) => {
       const req = request({ host: "127.0.0.1", port: s.port, method: "POST", path: "/api/chat", headers: { "content-type": "application/json" } }, r => {
-        r.once("data", () => { req.destroy(); res(); });
+        r.on("data", c => { if (String(c).includes("\"delta\"")) { req.destroy(); res(); } });
       });
       req.on("error", () => {});
       req.end(JSON.stringify({ models: ["slow"], text: "hi" }));
       setTimeout(() => rej(new Error("no data")), 3000);
     });
+    // The provider never ends this answer, so only a cancel that got all the way through closes it.
+    await Promise.race([s.seen[0].closed, new Promise((_, rej) => setTimeout(() => rej(new Error("provider request still open")), 3000))]);
+    const { conversations } = JSON.parse((await call(s.port, "GET", "/api/conversations")).text);
+    const saved = JSON.parse((await call(s.port, "GET", `/api/conversations/${conversations[0].conv}`)).text);
+    assert.equal(saved.messages.at(-1).partial, true, "the interrupted answer is marked");
     // After cancel the core must still serve requests.
-    await new Promise(r => setTimeout(r, 200));
     const r = await call(s.port, "POST", "/api/chat", { models: ["ok"], text: "again" });
     assert.equal(events(r.text).at(-1).t, "done");
   } finally { s.stop(); }
@@ -226,6 +258,10 @@ test("e2e: request guards", async () => {
     assert.equal((await call(s.port, "POST", "/api/chat", { models: ["auto", "ok"], text: "x" })).status, 400);
     assert.equal((await call(s.port, "POST", "/api/chat", { models: ["ok"], text: "" })).status, 400);
     assert.equal((await call(s.port, "POST", "/api/chat", { models: ["ok"], text: "x".repeat(70000) })).status, 400);
+    const korean = await call(s.port, "POST", "/api/chat", { models: ["ok"], text: "가".repeat(32768) });
+    assert.equal(korean.status, 200, "the limit counts characters, not bytes");
+    assert.match((await call(s.port, "POST", "/api/chat", { models: ["ok"], text: "가".repeat(32769) })).text, /text_too_long/);
+    assert.equal((await call(s.port, "POST", "/api/chat", { models: ["ok"], text: "x" }, { "content-type": "text/plain" })).status, 415);
     assert.equal((await call(s.port, "GET", "/../package.json")).status === 200, false);
     assert.equal((await call(s.port, "GET", "//evil.example/x")).status, 404);
     assert.equal((await call(s.port, "GET", "//")).status === 200, true, "// is the index, not another host");

@@ -168,6 +168,7 @@ test("non-200 status becomes provider_http_<status>", async () => {
   const m = await core.next();
   assert.equal(m.t, "error");
   assert.equal(m.code, "provider_http_401");
+  assert.match(m.message, /bad key/, "the provider's reason reaches the user");
   assert.equal(m.model, "a");
   await core.close();
 });
@@ -190,6 +191,7 @@ test("http_fail becomes provider_unreachable", async () => {
   core.send({ t: "http_fail", req: reqs[0].req, reason: "network_error" });
   const m = await core.next();
   assert.equal(m.code, "provider_unreachable");
+  assert.equal(m.message, "network_error");
   await core.close();
 });
 
@@ -253,6 +255,49 @@ test("conversations persist across restart; history goes into the next request; 
   assert.deepEqual((await core.next()).data.conversations, []);
   core.send({ t: "get_conversation", id: "q5", conv: first.conv });
   assert.equal((await core.next()).code, "not_found");
+  await core.close();
+});
+
+test("compare mode: history keeps a whole answer when the first model fails", async () => {
+  for (const partial of [false, true]) {
+    const { core } = await started();
+    const { conv, reqs } = await chat(core, "u1", ["a", "b"], "첫 질문");
+    if (partial) feed(core, reqs[0].req, MIDSTREAM_ERROR, 64);
+    else feed(core, reqs[0].req, Buffer.from("no"), 2, 500);
+    await core.until(m => m.t === "error" && m.model === "a");
+    feed(core, reqs[1].req, BASIC, 64);
+    await core.until(m => m.t === "done");
+    core.send({ t: "get_conversation", id: "q", conv });
+    const saved = (await core.next()).data.messages.filter((m: any) => m.role === "assistant");
+    assert.deepEqual(saved.map((m: any) => [m.model, !!m.partial]), partial ? [["a", true], ["b", false]] : [["b", false]]);
+    const next = await chat(core, "u2", ["a"], "두 번째", conv);
+    const body = JSON.parse(Buffer.from(next.reqs[0].body_b64, "base64").toString("utf8"));
+    assert.deepEqual(body.messages.slice(1).map((m: any) => m.content), ["첫 질문", BASIC_TEXT, "두 번째"]);
+    await core.close();
+  }
+});
+
+test("compare mode: history keeps the first model's answer when both finish", async () => {
+  const { core } = await started();
+  const { conv, reqs } = await chat(core, "u1", ["a", "b"], "첫 질문");
+  feed(core, reqs[1].req, Buffer.from(BASIC.toString("utf8").replace("두 번째 줄", "b의 답")), 64);
+  await core.until(m => m.t === "done");
+  feed(core, reqs[0].req, BASIC, 64);
+  await core.until(m => m.t === "done");
+  const next = await chat(core, "u2", ["a"], "두 번째", conv);
+  const body = JSON.parse(Buffer.from(next.reqs[0].body_b64, "base64").toString("utf8"));
+  assert.deepEqual(body.messages.slice(1).map((m: any) => m.content), ["첫 질문", BASIC_TEXT, "두 번째"]);
+  await core.close();
+});
+
+test("chat refuses repeated, empty and mixed auto models", async () => {
+  const { core } = await started();
+  for (const models of [["a", "a"], [""], [1], ["auto", "a"], [], ["a", "b", "tiny", "off"]]) {
+    core.send({ t: "chat", id: "u1", conv: null, models, text: "hi" });
+    const m = await core.next();
+    assert.deepEqual([m.t, m.code, m.id], ["error", "bad_message", "u1"], JSON.stringify(models));
+  }
+  await assertQuiet(core);
   await core.close();
 });
 
@@ -523,6 +568,71 @@ test("spending cap: settled usage survives restart", async () => {
   assert.equal(await refused(core, "u6"), true);
   assert.equal(await refused(core, "u7", "free"), false);
   await core.close();
+});
+
+test("spending cap: a paid model without a price stops the start; without a cap it is allowed", async () => {
+  const { price: _, ...unpriced } = PRICED.models[0];
+  assert.notEqual(await new CoreDriver(tempData({ spend_limit: 3000, models: [unpriced] })).close(), 0);
+  assert.equal(await new CoreDriver(tempData({ models: [unpriced] })).close(), 0);
+  assert.equal(await new CoreDriver(tempData({ spend_limit: 3000, models: [{ ...unpriced, price: { input: 0, output: 0 } }] })).close(), 0);
+});
+
+// One core/store frame with an empty body.
+function frame(header: object) {
+  const h = Buffer.from(JSON.stringify(header));
+  const f = Buffer.alloc(8 + h.length + 4);
+  f.writeUInt32LE(h.length, 0);
+  h.copy(f, 8);
+  let a = 1, b = 0;
+  for (const x of f.subarray(0, 8 + h.length)) { a = (a + x) % 65521; b = (b + a) % 65521; }
+  f.writeUInt32LE(b * 65536 + a, 8 + h.length);
+  return f;
+}
+
+test("spending cap: what the other core spent in this folder counts, settled or still held", async () => {
+  // The cap is 3000 and one request needs a little over 2048. Each core ignores its own kind of file name here.
+  const { core, data } = await pricedCore();
+  await chat(core, "u1", ["free"]);
+  await core.close();
+  const own = existsSync(resolve(data.dir, "log.bin")) ? "log.bin" : "reference-log.jsonl";
+  const write = (dir: string, records: [string, string, number][]) => own === "log.bin"
+    ? writeFileSync(resolve(dir, "reference-log.jsonl"), records.map(([k, req, micro]) => JSON.stringify({ k, req, micro }) + "\n").join(""))
+    : writeFileSync(resolve(dir, "log.bin"), Buffer.concat(records.map(([k, req, micro]) => frame({ [k]: req, micro }))));
+  const cases: [[string, string, number][], boolean][] = [
+    [[["hold", "r1", 2900], ["settle", "r1", 10]], false],
+    [[["hold", "r1", 2900], ["settle", "r1", 2900]], true],
+    [[["settle", "r1", 10], ["hold", "r1", 2900]], true],
+  ];
+  for (const [records, want] of cases) {
+    const other = tempData(PRICED);
+    write(other.dir, records);
+    const { core } = await pricedCore(other);
+    assert.equal(await refused(core, "u1"), want, JSON.stringify(records));
+    await core.close();
+  }
+  // A damaged record of the other core must not count as nothing.
+  const broken = tempData(PRICED);
+  write(broken.dir, cases[1][0]);
+  const file = resolve(broken.dir, own === "log.bin" ? "reference-log.jsonl" : "log.bin");
+  const bytes = readFileSync(file);
+  bytes[2] = 1;
+  writeFileSync(file, bytes);
+  assert.notEqual(await new CoreDriver(broken).close(), 0);
+});
+
+test("damage before the end of the log stops the start and changes nothing", async () => {
+  const data = tempData();
+  const core = new CoreDriver(data);
+  await core.start();
+  for (const id of ["u1", "u2", "u3"]) await chat(core, id, ["a"]);
+  await core.close();
+  const log = resolve(data.dir, existsSync(resolve(data.dir, "log.bin")) ? "log.bin" : "reference-log.jsonl");
+  const bytes = readFileSync(log);
+  bytes[2] = 1; // a frame length past the end of the file, or a control character in JSON
+  writeFileSync(log, bytes);
+  assert.notEqual(await new CoreDriver(data).close(), 0);
+  assert.deepEqual(readFileSync(log), bytes);
+  assert.equal(existsSync(resolve(data.dir, "log-tails")), false);
 });
 
 // A complete binary frame for {} with a bad checksum. It is also an unterminated JSONL tail.

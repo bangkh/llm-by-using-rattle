@@ -7,7 +7,8 @@ import type { Core } from "./core.ts";
 import type { CoreMessage } from "./protocol.ts";
 import { perform, type Endpoints, type HttpRequest } from "./provider.ts";
 
-const MAX_REQUEST_BODY = 64 * 1024;
+// MAX_TEXT UTF-16 units take up to 6 bytes each in JSON.
+const MAX_REQUEST_BODY = 256 * 1024;
 const MAX_TEXT = 32 * 1024;
 const QUERY_TIMEOUT_MS = 5000;
 const TYPES: Record<string, string> = {
@@ -34,8 +35,8 @@ export function createShellServer(opts: { core: Core; endpoints: Endpoints; webR
   const queries = new Map<string, (m: CoreMessage) => void>();
   const inflight = new Map<string, AbortController>();
 
-  const sendCore = (m: object) => core.send(m);
-  const sendResponse = (m: object) => { core.send(m, true); };
+  const sendCore = (m: { t: string }) => core.send(m);
+  const sendResponse = (m: { t: string }) => { core.send(m, true); };
 
   core.on("message", (m: CoreMessage) => {
     switch (m.t) {
@@ -106,7 +107,7 @@ export function createShellServer(opts: { core: Core; endpoints: Endpoints; webR
     c.res.end();
   }
 
-  function query(msg: object & { id: string }): Promise<CoreMessage> {
+  function query(msg: { t: string; id: string }): Promise<CoreMessage> {
     return new Promise(resolveQ => {
       if (!sendCore(msg)) { resolveQ({ t: "error", id: msg.id, code: "core_unavailable", message: "core not ready" }); return; }
       const timer = setTimeout(() => {
@@ -133,7 +134,7 @@ export function createShellServer(opts: { core: Core; endpoints: Endpoints; webR
     res.end(JSON.stringify(data));
   }
 
-  async function answer(res: ServerResponse, msg: object & { id: string }) {
+  async function answer(res: ServerResponse, msg: { t: string; id: string }) {
     const m = await query(msg);
     if (m.t === "result") json(res, 200, m.data);
     else json(res, m.t === "error" && m.code.startsWith("core_") ? 503 : 400, m);
@@ -170,7 +171,8 @@ export function createShellServer(opts: { core: Core; endpoints: Endpoints; webR
           let b: any;
           try { b = await body(req); } catch { json(res, 400, { code: "bad_body" }); return; }
           const models = b?.models;
-          if (typeof b?.text !== "string" || b.text.length === 0 || b.text.length > MAX_TEXT ||
+          if (typeof b?.text === "string" && b.text.length > MAX_TEXT) { json(res, 400, { code: "text_too_long" }); return; }
+          if (typeof b?.text !== "string" || b.text.length === 0 ||
               !(b.conv === null || b.conv === undefined || typeof b.conv === "string") ||
               !Array.isArray(models) || models.length < 1 || models.length > 3 ||
               !models.every((m: unknown) => typeof m === "string") || new Set(models).size !== models.length ||

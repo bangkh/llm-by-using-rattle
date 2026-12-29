@@ -45,6 +45,8 @@ for (const m of models) {
 // Total micro-USD this data folder may spend. Absent: no cap.
 const spendLimit: number | null = config.spend_limit ?? null;
 if (spendLimit !== null && !micro(spendLimit)) throw new Error("bad spend_limit");
+// Under a cap, a forgotten price must not make a paid model look free.
+for (const m of models) if (spendLimit !== null && m.endpoint !== "ollama" && !m.price) throw new Error(`no price for ${m.id}`);
 mkdirSync(dataDir, { recursive: true });
 const logPath = resolve(dataDir, "reference-log.jsonl");
 
@@ -77,15 +79,46 @@ function saveTail(tail: Buffer) {
 if (existsSync(logPath)) {
   const raw = readFileSync(logPath);
   const end = raw.lastIndexOf(10) + 1;
+  // Only the unterminated tail can be an interrupted write. A bad line before it is damage: stop, change nothing.
+  raw.toString("utf8", 0, end).split("\n").forEach((line, i) => {
+    if (!line) return;
+    try { apply(JSON.parse(line)); } catch { throw new Error(`${logPath} is damaged at line ${i + 1}`); }
+  });
   if (end < raw.length) {
     saveTail(raw.subarray(end));
     truncateSync(logPath, end);
-  }
-  for (const line of raw.toString("utf8", 0, end).split("\n")) {
-    if (!line) continue;
-    try { apply(JSON.parse(line)); } catch { /* torn last record: skip */ }
+    console.error("[core] cut an unfinished record off the log; the original bytes are in log-tails");
   }
 }
+// The Rattle core keeps its own log here (core/store frames). Its spending counts toward the same cap,
+// and a hold without a settle counts in full. Fails closed on anything but whole frames.
+function otherSpending(): number {
+  const path = resolve(dataDir, "log.bin");
+  if (!existsSync(path)) return 0;
+  const log = readFileSync(path);
+  const open = new Map<string, number>();
+  let total = 0;
+  for (let pos = 0; pos < log.length;) {
+    const headerLen = log.length - pos >= 12 ? log.readUInt32LE(pos) : Infinity;
+    const sum = pos + 8 + headerLen + (headerLen === Infinity ? 0 : log.readUInt32LE(pos + 4));
+    if (sum + 4 > log.length || adler32(log.subarray(pos, sum)) !== log.readUInt32LE(sum)) {
+      throw new Error(`${path} is damaged or unfinished at byte ${pos}; start the Rattle core once to recover it`);
+    }
+    const r = JSON.parse(log.toString("utf8", pos + 8, pos + 8 + headerLen));
+    if (typeof r.hold === "string") open.set(r.hold, r.micro);
+    if (typeof r.settle === "string") { open.delete(r.settle); total += r.micro; }
+    pos = sum + 4;
+  }
+  for (const m of open.values()) total += m;
+  if (!micro(total)) throw new Error(`${path} has a bad amount`);
+  return total;
+}
+function adler32(bytes: Buffer): number {
+  let a = 1, b = 0;
+  for (const x of bytes) { a = (a + x) % 65521; b = (b + a) % 65521; }
+  return b * 65536 + a;
+}
+if (spendLimit !== null) spent += otherSpending();
 function record(r: object) { appendFileSync(logPath, JSON.stringify(r) + "\n"); apply(r); }
 // A request still open when the core stopped may have been billed: charge its whole hold.
 for (const [req, m] of [...openHolds]) record({ k: "settle", req, micro: m });
@@ -130,10 +163,21 @@ function choose(category: string): Model | undefined {
 
 // ---- context budget ----
 const tokens = (s: string) => Math.ceil(Buffer.byteLength(s) / 3);
+// One answer per user message: in compare mode a whole answer beats an interrupted one, then the primary wins.
+const rank = (m: Msg) => (m.partial ? 0 : 2) + (m.primary ? 1 : 0);
+function turns(messages: Msg[]): Msg[] {
+  const kept: Msg[] = [];
+  for (const m of messages) {
+    const last = kept.at(-1);
+    if (m.role !== "assistant" || last?.role !== "assistant") kept.push(m);
+    else if (rank(m) > rank(last)) kept[kept.length - 1] = m;
+  }
+  return kept;
+}
 function context(c: Conv, latest: string, model: Model): { role: string; content: string }[] | null {
   let room = model.context_window - tokens(SYSTEM) - tokens(latest) - MAX_OUTPUT_TOKENS;
   if (room < 0) return null;
-  const history = c.messages.filter(m => m.role === "user" || m.primary);
+  const history = turns(c.messages);
   const kept: Msg[] = [];
   for (let i = history.length - 1; i >= 0; i--) {
     const cost = tokens(history[i].text);
@@ -178,6 +222,8 @@ function onChat(m: any) {
   if (typeof id !== "string" || typeof text !== "string" || !text || !Array.isArray(m.models) || m.models.length < 1 || m.models.length > 3) {
     return err("bad_message", "chat needs id, text, models", typeof id === "string" ? { id } : {});
   }
+  if (!m.models.every((x: unknown) => typeof x === "string" && x) || new Set(m.models).size !== m.models.length ||
+      (m.models.length > 1 && m.models.includes("auto"))) return err("bad_message", "models must be distinct ids, or auto alone", { id });
   if (chats.has(id)) return err("duplicate_id", "id in use", { id });
   let conv: Conv | undefined;
   if (m.conv == null) {

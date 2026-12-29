@@ -4,6 +4,7 @@ import { readFileSync, existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { Core } from "./core.ts";
 import { createShellServer } from "./server.ts";
+import { lockData } from "./lock.ts";
 import { overrideBase, type Endpoints } from "./provider.ts";
 
 const root = resolve(import.meta.dirname, "../..");
@@ -16,6 +17,7 @@ for (let i = 0; i < argv.length; i++) {
   else if (argv[i] === "--core") { coreCmd = argv[i + 1]; coreArgs = argv.slice(i + 2); break; }
   else throw new Error(`Unknown argument ${argv[i]}`);
 }
+if (!coreArgs.includes("--data")) throw new Error("The core needs --data <folder>");
 if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("Bad port");
 
 function key(file: string) {
@@ -36,6 +38,7 @@ const endpoints: Endpoints = {
 if (openrouterOverride) console.error(`[shell] OpenRouter replaced by local fake ${openrouterOverride}; no key sent`);
 else if (!endpoints.openrouter.key) console.error("[shell] secrets/openrouter.key not found: OpenRouter models will fail with 401");
 
+await lockData(coreArgs[coreArgs.indexOf("--data") + 1]).catch(e => { console.error(`[shell] ${e.message}`); process.exit(1); });
 const core = new Core(coreCmd, coreArgs);
 core.on("ready", models => console.error(`[shell] core ready, ${models.length} models`));
 core.start();

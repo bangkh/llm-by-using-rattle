@@ -63,7 +63,7 @@ fn budget_room_and_tokens() {
 }
 
 #[test]
-fn budget_quote_reserve_settle() {
+fn budget_quote_reserve() {
     // $3 / M input, $15 / M output.
     assert_eq!(budget::quote(1_000_000, 0, 3_000_000, 15_000_000), 3_000_000);
     assert_eq!(budget::quote(1, 0, 3_000_000, 15_000_000), 3);
@@ -75,8 +75,6 @@ fn budget_quote_reserve_settle() {
     assert!(!budget::reserve(10, 4, 7));
     assert!(!budget::reserve(10, 11, 0));
     assert!(budget::reserve(u64::MAX, u64::MAX, 0));
-    assert_eq!(budget::settle(10, 4), (4, 6, 0));
-    assert_eq!(budget::settle(10, 13), (10, 0, 3));
 }
 
 fn records(log: &[u8]) -> (Vec<(Vec<u8>, Vec<u8>)>, store::Frame) {
@@ -147,6 +145,17 @@ fn store_round_trip_torn_and_corrupt() {
     last[n - 5] ^= 1;
     assert_eq!(kind(&records(&last).1), "torn");
 
+    // A damaged length that points past the end looks torn, but the whole records behind it say otherwise.
+    let mut long = log.clone();
+    long[ends[1] + 2] = 1;
+    let (got, end) = records(&long);
+    assert_eq!((got.len(), kind(&end)), (1, "torn"));
+    assert!(store::resumes(&long, ends[1]));
+    for cut in ends[3] + 1..log.len() { assert!(!store::resumes(&log[..cut], ends[3]), "cut {cut}"); }
+    let mut z = log.clone();
+    z.resize(log.len() + 1_000_000, 0);
+    assert!(!store::resumes(&z, log.len()));
+
     // Lengths over the limits.
     let mut huge = log.clone();
     huge[ends[1] + 7] = 0xff;
@@ -167,7 +176,7 @@ fn store_decode_never_panics_on_noise() {
 
 fn transfer(id: &str, req: &str) -> session::Transfer {
     session::Transfer { id: id.into(), req: req.into(), model: "a".into(), conv: "c1".into(), primary: true,
-        status: 0, reply: provider::Reply::new(), price: (0, 0), hold: 0 }
+        status: 0, refusal: Vec::new(), reply: provider::Reply::new(), price: (0, 0), hold: 0 }
 }
 
 #[test]

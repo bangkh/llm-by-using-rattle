@@ -7,6 +7,8 @@ const ERRORS = {
   core_restarted: "코어가 다시 시작되어 응답이 끊겼습니다.",
   core_unavailable: "코어가 아직 준비되지 않았습니다.",
   context_too_long: "메시지가 모델의 컨텍스트 한도를 넘습니다.",
+  text_too_long: "메시지가 너무 깁니다(최대 32,768자).",
+  budget_exceeded: "지출 상한에 걸려 보내지 않았습니다.",
   no_model: "사용할 수 있는 모델이 없습니다.",
   provider_unreachable: "모델 서버에 연결하지 못했습니다.",
 };
@@ -32,7 +34,8 @@ async function loadModels() {
   try {
     const d = await api("/api/models");
     state.models = d.models;
-    $("status").textContent = d.ready ? `코어 준비됨 · 모델 ${d.models.length}개${d.restarts ? ` · 재시작 ${d.restarts}회` : ""}` : "코어 시작 중…";
+    $("status").textContent = d.ready ? `코어 준비됨 · 모델 ${d.models.length}개${d.restarts ? ` · 재시작 ${d.restarts}회` : ""}`
+      : d.restarts > 2 ? "코어가 시작하지 못합니다. 앱을 켠 터미널의 오류를 확인하세요." : "코어 시작 중…";
     $("model-list").replaceChildren(...d.models.map(m =>
       el("label", {}, el("input", { type: "checkbox", value: m.id, onchange: limitPicks }), ` ${m.label}`)));
     syncPicker();
@@ -132,6 +135,7 @@ async function send(text, models) {
     if (!res.ok) {
       const e = await res.json().catch(() => ({ code: String(res.status) }));
       group.replaceChildren(el("div", { class: "answer error" }, el("div", { class: "msg body" }, errorText(e))));
+      $("input").value ||= text; // refused as a whole: give the text back
       return;
     }
     const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();

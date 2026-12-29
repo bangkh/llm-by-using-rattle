@@ -98,3 +98,20 @@ pub fn decode(buf: &[u8], pos: usize) -> Frame {
     }
     Frame::Record { header: pos + 8, header_len, body: pos + 8 + header_len, body_len, next: pos + size + 4 }
 }
+
+// True when a complete frame starts at pos or later. Asked after Torn: an interrupted append has nothing whole
+// behind it, so a whole frame there means that a length was damaged and truncating would lose good records.
+pub fn resumes(buf: &[u8], pos: usize) -> bool {
+    let end = if buf.len() < 12 { 0 } else { buf.len() - 11 };
+    let mut i = pos;
+    while i < end {
+        // Every record has a header. Skipping zero lengths also keeps a zero-filled tail linear.
+        if get_u32(buf, i) != 0 {
+            if let Frame::Record { .. } = decode(buf, i) {
+                return true;
+            }
+        }
+        i += 1;
+    }
+    false
+}

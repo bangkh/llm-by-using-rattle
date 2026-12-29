@@ -1,3 +1,5 @@
+import { request as httpRequest, type IncomingMessage } from "node:http";
+import { request as httpsRequest } from "node:https";
 import { MAX_RAW_CHUNK, type Header } from "./protocol.ts";
 
 // Where the core may send requests. Anything else is refused before any network I/O.
@@ -22,7 +24,7 @@ export function overrideBase(value: string | undefined): string | undefined {
 }
 
 export type HttpRequest = { req: string; endpoint: string; method: string; path: string; headers: Header[]; body_b64: string };
-type Send = (msg: object) => void;
+type Send = (msg: { t: string; req: string; [k: string]: unknown }) => void;
 
 export function check(r: HttpRequest, endpoints: Endpoints): string | null {
   const ep = Object.hasOwn(endpoints, r.endpoint) ? endpoints[r.endpoint] : undefined;
@@ -41,34 +43,34 @@ export async function perform(r: HttpRequest, endpoints: Endpoints, send: Send, 
   const bad = check(r, endpoints);
   if (bad) { send({ t: "http_fail", req: r.req, reason: bad }); return; }
   const ep = endpoints[r.endpoint];
-  const headers = new Headers(r.headers);
+  const headers: Record<string, string> = Object.fromEntries(r.headers.map(([k, v]) => [k.toLowerCase(), v]));
   // The destination is fixed above, so the key can only go to its own endpoint.
-  if (ep.key) headers.set("authorization", `Bearer ${ep.key}`);
+  if (ep.key) headers.authorization = `Bearer ${ep.key}`;
   const timeout = AbortSignal.timeout(ep.timeoutMs ?? TIMEOUT_MS);
   try {
-    const res = await fetch(new URL(r.path, ep.base), {
-      method: r.method, headers, body: Buffer.from(r.body_b64, "base64"),
-      redirect: "manual", signal: AbortSignal.any([signal, timeout]),
+    // Not fetch: it gives up after 5 minutes without a byte, and a local model may read a long prompt for longer.
+    const url = new URL(r.path, ep.base);
+    const res = await new Promise<IncomingMessage>((ok, fail) => {
+      (url.protocol === "https:" ? httpsRequest : httpRequest)(url, { method: r.method, headers, signal: AbortSignal.any([signal, timeout]) }, ok)
+        .on("error", fail).end(Buffer.from(r.body_b64, "base64"));
     });
-    if (res.status >= 300 && res.status < 400) {
-      await res.body?.cancel();
+    const status = res.statusCode!;
+    if (status >= 300 && status < 400) { // node:http never follows a redirect
+      res.destroy();
       send({ t: "http_fail", req: r.req, reason: "redirect_refused" });
       return;
     }
-    send({ t: "http_head", req: r.req, status: res.status, headers: [...res.headers].filter(([k]) => k !== "set-cookie") });
-    if (res.body) {
-      let total = 0;
-      for await (const chunk of res.body as AsyncIterable<Uint8Array>) {
-        total += chunk.length;
-        // Backstop for a core that stops parsing but never aborts: the shell stops reading on its own.
-        if (total > MAX_RESPONSE_BYTES) {
-          await res.body.cancel().catch(() => {});
-          send({ t: "http_fail", req: r.req, reason: "response_too_large" });
-          return;
-        }
-        for (let i = 0; i < chunk.length; i += MAX_RAW_CHUNK) {
-          send({ t: "http_chunk", req: r.req, b64: Buffer.from(chunk.subarray(i, i + MAX_RAW_CHUNK)).toString("base64") });
-        }
+    send({ t: "http_head", req: r.req, status, headers: Object.entries(res.headers).filter(([k]) => k !== "set-cookie").map(([k, v]) => [k, String(v)]) });
+    let total = 0;
+    for await (const chunk of res as AsyncIterable<Buffer>) {
+      total += chunk.length;
+      // Backstop for a core that stops parsing but never aborts: the shell stops reading on its own.
+      if (total > MAX_RESPONSE_BYTES) {
+        send({ t: "http_fail", req: r.req, reason: "response_too_large" });
+        return; // leaving the loop destroys the response
+      }
+      for (let i = 0; i < chunk.length; i += MAX_RAW_CHUNK) {
+        send({ t: "http_chunk", req: r.req, b64: chunk.subarray(i, i + MAX_RAW_CHUNK).toString("base64") });
       }
     }
     send({ t: "http_end", req: r.req });

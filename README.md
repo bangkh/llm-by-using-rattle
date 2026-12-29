@@ -15,7 +15,7 @@ A personal research project. It is a multi-LLM chat platform whose protocol pars
 | `shell/reference-core/` | TypeScript reference core. It is the test oracle and a stand-in until the Rattle core runs | Claude |
 | `shell/tests/` | Unit, end-to-end, and core conformance tests | Claude |
 | `web/` | Static UI, display only | Claude |
-| `core/` | Rattle core modules: lines, base64, json, sse, provider (Codex); session, router, budget, store (Claude). `core/app` is the core program built from them, compiled and proved by Rattle | shared |
+| `core/` | Rattle core modules: lines, base64, json, sse, provider (Codex); session, router, budget, store (Claude). `core/app` is the core program built from them. Rattle proves memory bounds, integer overflow and the written contracts of the modules; what the program does as a whole is only tested ([details](docs/design.md)) | shared |
 | `experiments/rattle/` | Rattle feasibility experiments | Codex |
 | `fixtures/` | Recorded provider streams used by tests | shared |
 | `data/models.json` | Model list read by the core | shared |
@@ -27,13 +27,15 @@ Node 24 or later is required. There are no npm dependencies.
 ```
 npm test                      # shell units, e2e, core conformance (reference core)
 npm run fake-provider         # local fake LLM on 127.0.0.1:8090 (separate terminal)
-LLM_OPENROUTER_BASE=http://127.0.0.1:8090 npm start   # UI on http://127.0.0.1:8080, no API key needed
-npm start                     # real OpenRouter; needs secrets/openrouter.key
+LLM_OPENROUTER_BASE=http://127.0.0.1:8090 LLM_OLLAMA_BASE=http://127.0.0.1:8090 npm start   # UI on http://127.0.0.1:8080, no API key needed
+npm start                     # real OpenRouter; needs secrets/openrouter.key. Auto mode picks the Ollama models, so start Ollama or pick a model
 npm run local                 # models on this PC (Ollama on D:), no key, nothing leaves the PC in auto mode
 npm run local:rattle          # the same on the Rattle core, which runs in WSL and needs more memory
 ```
 
-In PowerShell, set the variable first: `$env:LLM_OPENROUTER_BASE="http://127.0.0.1:8090"; npm start`.
+In PowerShell, set the variables first: `$env:LLM_OPENROUTER_BASE="http://127.0.0.1:8090"; $env:LLM_OLLAMA_BASE=$env:LLM_OPENROUTER_BASE; npm start`.
+
+Only `local:rattle` uses the Rattle core. The other commands use the TypeScript core, because the Rattle program runs only on Linux and WSL takes memory that a local model needs on an 8 GB PC: the first word took about three times longer. `local:rattle` also serves OpenRouter models when the key file exists.
 
 [docs/comparison.md](docs/comparison.md) compares the Rattle core with plain Rust and TypeScript.
 
@@ -44,7 +46,7 @@ node shell/src/main.ts --core /path/to/core --data data --models data/models.jso
 CORE_CMD='["/path/to/core"]' npm run test:conformance
 ```
 
-`npm run local:rattle` runs `llm-core-rattle` in WSL Ubuntu, from `D:\llm-by_using_rattle-tools\bin`. The shell, the API key and Ollama stay on Windows, and the core only sees its pipe and `data/`. `core/check.sh full` builds that file on a machine with 16 GB or more. The two cores keep separate logs in `data/`, so conversations do not carry over.
+`npm run local:rattle` runs `llm-core-rattle` in WSL Ubuntu, from `D:\llm-by_using_rattle-tools\bin`. The shell, the API key and Ollama stay on Windows, and the core only sees its pipe and `data/`. `core/check.sh full` builds that file on a machine with 16 GB or more. The two cores keep separate logs in `data/`, so conversations do not carry over. Spending does: each core adds what the other one spent in that folder. Only one shell can use a folder at a time.
 
 Without the Rattle compiler, rustc can build contract-stripped copies of `core/` for quick tests in WSL. That build has no verdict:
 
@@ -58,4 +60,4 @@ node shell/src/main.ts --core /mnt/d/llm-by_using_rattle-tools/bin/llm-core --da
 ## Safety
 
 - The shell binds to `127.0.0.1` only and rejects requests whose Host does not match it, which blocks DNS rebinding. Do not expose it to a network, because Rattle is not security audited.
-- `secrets/` is git-ignored. Only the shell reads the API key, and the core never sees it.
+- `secrets/` is git-ignored. Only the shell reads the API key, and it never sends the key to the core. This is not a sandbox: the core runs as the same user.
