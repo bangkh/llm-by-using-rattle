@@ -35,6 +35,8 @@ npm run local:rattle          # the same on the Rattle core, which runs in WSL a
 
 In PowerShell, set the variable first: `$env:LLM_OPENROUTER_BASE="http://127.0.0.1:8090"; npm start`.
 
+[docs/comparison.md](docs/comparison.md) compares the Rattle core with plain Rust and TypeScript.
+
 To use a different core, which must speak the same protocol:
 
 ```
