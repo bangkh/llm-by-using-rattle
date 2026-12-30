@@ -5,6 +5,7 @@ A personal research project. It is a multi-LLM chat platform whose protocol pars
 - Design: [docs/design.md](docs/design.md)
 - Core ↔ shell protocol: [docs/core-protocol.md](docs/core-protocol.md)
 - Rattle experiments and findings: [docs/spikes.md](docs/spikes.md), [experiments/rattle/](experiments/rattle/)
+- [Rattle analysis (Korean)](docs/rattle-analysis.ko.md) covers proof scope, benchmarks, and [reproducible usage accounting differences](shell/dev/compare-usage.mjs).
 - Cloud verification VM: [ops/cloud/README.md](ops/cloud/README.md)
 
 ## Layout
